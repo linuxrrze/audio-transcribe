@@ -377,23 +377,43 @@ uv run tx speakers list | consent NAME --revoke | delete NAME | export F | impor
   those speakers then stay unlabelled until refined (`tx refine -n N`).
 
 ## Installing a release
-On **Debian 13+ and Ubuntu 24.04+** (amd64), install from the apt repository; you then get
-updates with your other packages:
+On **Debian 13+ and Ubuntu 24.04+** (amd64), install from the signed apt repository
+[linuxrrze/deb-repos](https://github.com/linuxrrze/deb-repos); you then get updates with
+your other packages:
 
 ```sh
-sudo curl -fsSLo /usr/share/keyrings/transcribe-archive-keyring.gpg \
-  https://github.com/linuxrrze/audio-transcribe/releases/latest/download/transcribe-archive-keyring.gpg
-sudo curl -fsSLo /etc/apt/sources.list.d/transcribe.sources \
-  https://github.com/linuxrrze/audio-transcribe/releases/latest/download/transcribe.sources
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/deb-repos.asc https://linuxrrze.github.io/deb-repos/deb-repos.asc
+sudo tee /etc/apt/sources.list.d/audio-transcribe.sources <<EOF
+Types: deb
+URIs: mirror+https://linuxrrze.github.io/deb-repos/audio-transcribe/mirrors.txt
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/deb-repos.asc
+EOF
 sudo apt update
 sudo apt install transcribe
 ```
 
+`gpg --show-keys /etc/apt/keyrings/deb-repos.asc` must show the fingerprint
+`0D5C 3467 BA67 E221 D6E5  979F 6FD2 1624 8732 A014`.
+
 This installs `tx` and `tx-gui` (with a menu entry) and the libraries they need. The
 package conflicts with `transifex-client`, which also installs a `tx` command. Each release
 also has the .deb for `sudo apt install ./transcribe_<version>_amd64.deb` without the
-repository. To remove the repository: `sudo rm /etc/apt/sources.list.d/transcribe.sources
-/usr/share/keyrings/transcribe-archive-keyring.gpg`.
+repository. To remove the repository: `sudo rm
+/etc/apt/sources.list.d/audio-transcribe.sources`, and `/etc/apt/keyrings/deb-repos.asc` if
+no other source uses that key.
+
+**Moving from the former repository:** up to 0.1.0 the apt repository was part of this
+project's GitHub releases. It gets no more updates, and `apt update` reports an error for it
+from the next release on. Remove it, then add the new one as above; the installed package
+stays and is updated from there:
+
+```sh
+sudo rm /etc/apt/sources.list.d/transcribe.sources /usr/share/keyrings/transcribe-archive-keyring.gpg
+```
 
 Elsewhere, download the archive for your platform from the GitHub releases page and unpack it. It
 contains `tx` (command line) and `Transcribe` (desktop app); on macOS, `Transcribe.app`.
@@ -416,19 +436,15 @@ secure --extra system && uv run python packaging/build.py`
 ### Debian package and apt repository (maintainers)
 `.github/workflows/deb.yml` builds the .deb on every push and pull request and installs it
 on Debian 13, Ubuntu 24.04 and Ubuntu 26.04. A version tag `vX.Y.Z` (it must match
-`version` in `pyproject.toml`) runs `release.yml`, which also signs a flat apt index
-(`packaging/linux/publish-apt.sh`) and attaches it with the .deb to the release. GitHub
-redirects `releases/latest/download/FILE` to the newest release, so that URL is the apt
-repository; apt only sees the newest version, older .debs stay on their releases.
-After publishing, `apt-test` installs from the repository on the same three systems.
+`version` in `pyproject.toml`) runs `release.yml`, which attaches the .deb to the GitHub
+release.
 
-One-time setup:
-1. Create a signing key: `gpg --quick-gen-key "Transcribe apt repository <…>" ed25519 sign 5y`.
-   Store `gpg --armor --export-secret-keys <fingerprint>` as the repository secret
-   `APT_SIGNING_KEY` (and its passphrase, if any, as `APT_SIGNING_PASSPHRASE`). Keep an
-   offline backup: with a new key every user has to download the keyring again.
-2. Before the key expires, extend it (`gpg --quick-set-expire`), update the secret and make
-   a release; users then have to run the first `curl` command again.
+The apt repository is built by [linuxrrze/deb-repos](https://github.com/linuxrrze/deb-repos):
+every 3 hours it looks for new releases (not drafts or prereleases), checks the .deb against
+GitHub's SHA-256 and publishes a signed index of the last 5 versions on GitHub Pages; apt
+downloads the .deb itself from the release here. To publish a release sooner, run its
+"Update repositories" workflow by hand. The signing key is kept there, so this repository
+needs no apt secrets.
 
 ## Development
 ```sh
