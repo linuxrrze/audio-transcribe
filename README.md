@@ -368,8 +368,9 @@ uv run tx speakers list | consent NAME --revoke | delete NAME | export F | impor
   named yourself are never merged away. `[speakers] merge_known = false` keeps them apart.
 - **Phone and wideband:** each voiceprint remembers whether it was learned from
   telephone-band audio, and speech is compared with voiceprints of its own kind if the
-  person has any. So it helps to also name people once in a phone recording. Voiceprints
-  stored before this distinction count as wideband.
+  person has any. In our tests nobody was recognised on the phone from a wideband
+  voiceprint or the other way round, so name people once in each kind of recording.
+  Voiceprints stored before this distinction count as wideband.
 - **Voiceprints belong to one voice model.** Since TitaNet-small replaced WeSpeaker
   ResNet34 as default, older voiceprints are not used (File → Voiceprints says how many);
   enroll those people again.

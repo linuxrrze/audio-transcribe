@@ -542,3 +542,47 @@ What this shows, to work on next:
 5. **Many speakers in a short recording:** in one 5-voice conversation the second pass
    merged the voices into 2 (cpWER 88 %) - its speaker-count estimate ignores speakers
    with < 3 s of speech; the live labels got this recording right.
+
+## Recognising known people in later recordings
+
+```sh
+uv run python -m transcribe.bench.suite identify known --data ami --split dev \
+    --conditions clean phone --enroll clean phone clean/phone
+```
+
+Each person is named once, in their first recording (as a user would, with the voiceprint
+quality checks), and must be recognised in the later ones. The people are split into two
+groups, each enrolled on its own, so everybody is also tested as a stranger to the other
+group. 18 AMI dev meetings with 21 people; 12 meetings (6.8 h) are scored.
+
+"Correct name" is the share of all speech; people without a voiceprint cannot get one, so
+the most possible is 38-48 % ("enrolled"). "Not named" is the share of the enrolled
+people's speech, so it is only comparable between rows with the same people enrolled.
+
+**Before -> after** (every label of a split voice can get the name, labels of the same
+known person are merged, voiceprints are kept per channel type):
+
+| Heard | Voiceprints from | enrolled | correct name | not named | wrong name | wrong label | cpWER | DER |
+|---|---|---|---|---|---|---|---|---|
+| clean | clean | 38 % | 13.7 -> **15.6 %** | 64.5 -> 59.1 % | 2.1 -> 2.5 % | 0 -> 0 % | 42.1 -> 41.1 % | 27.1 -> 26.5 % |
+| clean | clean + phone | 48 % | 10.5 -> **15.6 %** | 78.1 -> 67.5 % | 1.6 -> 2.5 % | 0 -> 0 % | 42.1 -> 41.1 % | 27.1 -> 26.5 % |
+| clean | phone | 44 % | 0 -> 0 % | 100 -> 100 % | 0 -> 0 % | 0 -> 0 % | 42.1 -> 42.1 % | 27.1 -> 27.1 % |
+| phone | phone | 44 % | 13.2 -> **23.9 %** | 70.0 -> 45.6 % | 1.7 -> 4.7 % | 0 -> 0.5 % | 61.4 -> 57.7 % | 40.1 -> 38.0 % |
+| phone | clean + phone | 48 % | 9.2 -> **23.9 %** | 80.8 -> 50.1 % | 1.0 -> 4.7 % | 0 -> 0.5 % | 61.4 -> 57.7 % | 40.1 -> 38.0 % |
+| phone | clean | 38 % | 0 -> 0 % | 100 -> 100 % | 0 -> 0 % | 0 -> 0 % | 61.4 -> 61.4 % | 40.1 -> 40.1 % |
+
+The 95 % intervals are wide with 12 meetings (e.g. not named, phone: 26-68 %).
+
+- **Split voices** gain more on the phone, where diarization splits people more. "Wrong
+  name" mostly comes from labels that mix several voices: naming more labels also names
+  the strangers in them. "Wrong label" counts only labels that mostly belong to someone
+  other than the given name.
+- **Channel types:** voiceprints of both kinds used to get in each other's way (13.7 ->
+  10.5 % clean, 13.2 -> 9.2 % phone). Now a person with both is recognised in each as well
+  as with that kind alone.
+- **Voiceprints do not carry over** between wideband and telephone audio: nobody was
+  recognised or even suggested. People have to be named once in each kind.
+- **Pieces kept per speaker** are spread over the recording instead of taking the longest
+  ones. Phone: wrong name 7.2 -> 4.7 %, wrong label 2.6 -> 0.5 %, for 4.8 points more
+  speech not named; clean: wrong name 2.9 -> 2.5 % for 5.1 points more not named; one more
+  person failed the voiceprint quality check there.
