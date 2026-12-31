@@ -10,18 +10,19 @@ from __future__ import annotations
 import io
 import json
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
+from transcribe.audio.bandwidth import UNKNOWN, channel_type
 from transcribe.audio.base import SAMPLE_RATE
 from transcribe.core.config import Config, data_dir
 from transcribe.speakers.crypto import Cipher, NullCipher, make_cipher
 from transcribe.speakers.embedder import Embedder
 from transcribe.speakers.matching import Decision, Match, SpeakerMatcher
 from transcribe.speakers.voiceprint_db import VoiceprintDB
-from transcribe.storage.editing import EditResult
+from transcribe.storage.editing import EditResult, merge
 from transcribe.storage.transcript_model import Speaker, Transcript
 
 EXEMPLARS = "exemplars.npz"
@@ -37,6 +38,7 @@ class Exemplar:
     vector: np.ndarray
     duration: float
     segment_id: str
+    channel_type: str = UNKNOWN  # wideband | narrowband (telephone band)
 
 
 def open_db(config: Config, path: Path | None = None) -> VoiceprintDB:
@@ -44,11 +46,10 @@ def open_db(config: Config, path: Path | None = None) -> VoiceprintDB:
                         make_cipher(config.speakers.encrypt_voiceprints))
 
 
-def make_matcher(db: VoiceprintDB, model_id: str, config: Config,
-                 channel_type: str | None = None) -> SpeakerMatcher:
+def make_matcher(db: VoiceprintDB, model_id: str, config: Config) -> SpeakerMatcher:
     s = config.speakers
     return SpeakerMatcher(db, model_id, s.match_threshold_high, s.match_threshold_low,
-                          s.match_margin, channel_type=channel_type)
+                          s.match_margin)
 
 
 # --- exemplars ---------------------------------------------------------------------------
@@ -84,14 +85,31 @@ def extract_exemplars(audio: Audio, transcript: Transcript, embedder: Embedder,
                     end = r1 if r1 - t < window + min_duration else t + window
                     pieces.append((t, end, s.id, s.channel_id))
                     t = end
-        pieces.sort(key=lambda p: p[1] - p[0], reverse=True)
-        for t0, t1, seg_id, ch in pieces[:per_speaker]:
-            out.append(Exemplar(sid, embedder.embed(clip(t0, t1, ch)), t1 - t0, seg_id))
+        pieces = _spread(pieces, per_speaker)
+        clips = [clip(t0, t1, ch) for t0, t1, _, ch in pieces]
+        kind = channel_type(clips)  # per speaker: one participant may have dialled in
+        for (t0, t1, seg_id, _), audio_clip in zip(pieces, clips, strict=True):
+            out.append(Exemplar(sid, embedder.embed(audio_clip), t1 - t0, seg_id, kind))
         if not pieces and sum(s.t1 - s.t0 for s in segs) >= min_duration:
             joined = np.concatenate([clip(s.t0, s.t1, s.channel_id) for s in segs])[
                 : int(MAX_EXEMPLAR_SECONDS * SAMPLE_RATE)]
-            out.append(Exemplar(sid, embedder.embed(joined), len(joined) / SAMPLE_RATE, ""))
+            out.append(Exemplar(sid, embedder.embed(joined), len(joined) / SAMPLE_RATE, "",
+                                channel_type([joined])))
     return out
+
+
+def _spread(pieces: list[tuple[float, float, str, str]], n: int
+            ) -> list[tuple[float, float, str, str]]:
+    """``n`` long pieces from all over the recording.
+
+    Only the longest ones often come from one person even if the speaker mixes two, which
+    hides the mixture from the consistency check (docs/BENCHMARKS.md).
+    """
+    longest = sorted(pieces, key=lambda p: p[1] - p[0], reverse=True)[:4 * n]
+    longest.sort()
+    if len(longest) <= n:
+        return longest
+    return [longest[round(i * (len(longest) - 1) / max(1, n - 1))] for i in range(n)]
 
 
 def _runs(words: list, gap: float) -> list[tuple[float, float]]:
@@ -127,7 +145,8 @@ def save_exemplars(session_dir: Path, exemplars: list[Exemplar], model_id: str,
                    cipher: Cipher | None = None) -> Path:
     cipher = cipher or NullCipher()
     meta = {"model_id": model_id, "items": [
-        {"speaker_id": e.speaker_id, "duration": e.duration, "segment_id": e.segment_id}
+        {"speaker_id": e.speaker_id, "duration": e.duration, "segment_id": e.segment_id,
+         "channel_type": e.channel_type}
         for e in exemplars]}
     buf = io.BytesIO()
     vectors = (np.stack([e.vector for e in exemplars]).astype(np.float32) if exemplars
@@ -154,7 +173,8 @@ def load_exemplars(session_dir: Path, cipher: Cipher | None = None
         meta = json.loads(str(data["meta"]))
         vectors = data["vectors"]
     return meta["model_id"], [
-        Exemplar(m["speaker_id"], vectors[i], m["duration"], m["segment_id"])
+        Exemplar(m["speaker_id"], vectors[i], m["duration"], m["segment_id"],
+                 m.get("channel_type", UNKNOWN))
         for i, m in enumerate(meta["items"])]
 
 
@@ -204,7 +224,7 @@ def update_exemplars(session_dir: Path, edit: EditResult, affected: set[str],
             sid = edit.moved[e.segment_id]
         elif not e.segment_id and e.speaker_id in affected:
             continue
-        out.append(Exemplar(sid, e.vector, e.duration, e.segment_id))
+        out.append(replace(e, speaker_id=sid))
     if len(out) != len(exemplars) or any(a.speaker_id != b.speaker_id
                                          for a, b in zip(out, exemplars, strict=False)):
         save_exemplars(session_dir, out, model_id, cipher)
@@ -223,14 +243,24 @@ def group(exemplars: list[Exemplar]) -> dict[str, list[np.ndarray]]:
     return dict(out)
 
 
+def channel_types(exemplars: list[Exemplar]) -> dict[str, str]:
+    """Most frequent channel type of each speaker's exemplars."""
+    kinds: dict[str, list[str]] = defaultdict(list)
+    for e in exemplars:
+        kinds[e.speaker_id].append(e.channel_type)
+    return {sid: max(sorted(set(k)), key=k.count) for sid, k in kinds.items()}
+
+
 # --- identification ----------------------------------------------------------------------
 def match_speakers(matcher: SpeakerMatcher, speakers: dict[str, list[np.ndarray]],
-                   weak: set[str] | None = None) -> dict[str, Match]:
+                   weak: set[str] | None = None,
+                   kinds: dict[str, str] | None = None) -> dict[str, Match]:
     """Identify session speakers using only each speaker's self-consistent exemplars.
 
     A speaker whose exemplars do not agree (likely two voices merged by diarization),
     or whose consistency cannot be checked (``weak``: e.g. only one exemplar built from
-    concatenated short segments), can at most receive a suggestion.
+    concatenated short segments), can at most receive a suggestion. ``kinds``:
+    channel type per speaker.
     """
     subsets, mixed = {}, set(weak or ())
     for sid, vecs in speakers.items():
@@ -238,7 +268,7 @@ def match_speakers(matcher: SpeakerMatcher, speakers: dict[str, list[np.ndarray]
         subsets[sid] = [vecs[i] for i in keep]
         if fraction < MIN_CONSISTENT_FRACTION:
             mixed.add(sid)
-    matches = matcher.identify_session(subsets)
+    matches = matcher.identify_session(subsets, kinds)
     for sid in mixed:
         m = matches[sid]
         if m.decision is Decision.KNOWN:
@@ -270,26 +300,91 @@ def apply_matches(transcript: Transcript, matches: dict[str, Match]) -> list[str
     return changed
 
 
+def merge_known(transcript: Transcript, matches: dict[str, Match]) -> dict[str, str]:
+    """Merge speakers labelled as the same person (diarization had split them) into the
+    one with the most speech. Returns dropped id -> kept id.
+
+    Only confident labels count, not suggestions. Speakers the user named are kept as they
+    are; others may join one if the user gave it the matched person's name. Two speakers
+    that talk at the same time (on different channels) are not merged.
+    """
+    speech: dict[str, float] = defaultdict(float)
+    for seg in transcript.segments:
+        if seg.speaker_id:
+            speech[seg.speaker_id] += seg.t1 - seg.t0
+    known: dict[int, list[str]] = defaultdict(list)
+    for sid, m in matches.items():
+        spk = transcript.speakers.get(sid)
+        if (m.decision is Decision.KNOWN and m.person_id is not None and spk
+                and not spk.confirmed):
+            known[m.person_id].append(sid)
+    merged: dict[str, str] = {}
+    for pid, sids in known.items():
+        name = matches[sids[0]].name
+        targets = [sid for sid, spk in transcript.speakers.items() if spk.confirmed
+                   and (spk.person_id == pid or (spk.person_id is None and spk.label == name))]
+        sids.sort(key=lambda s: speech[s], reverse=True)
+        keep = targets[0] if targets else sids.pop(0)
+        for sid in sids:
+            if _talk_at_once(transcript, keep, sid):
+                continue
+            merge(transcript, keep, sid)
+            merged[sid] = keep
+    return merged
+
+
+def _talk_at_once(t: Transcript, a: str, b: str, max_share: float = 0.1) -> bool:
+    """Do two speakers' lines overlap by more than ``max_share`` of the quieter one's?"""
+    xs = [s for s in t.segments if s.speaker_id == a]
+    ys = [s for s in t.segments if s.speaker_id == b]
+    overlap = sum(max(0.0, min(x.t1, y.t1) - max(x.t0, y.t0)) for x in xs for y in ys)
+    return overlap > max_share * min(sum(s.t1 - s.t0 for s in xs),
+                                     sum(s.t1 - s.t0 for s in ys))
+
+
+def identify_exemplars(transcript: Transcript, model_id: str, exemplars: list[Exemplar],
+                       config: Config, db: VoiceprintDB
+                       ) -> tuple[dict[str, Match], list[Exemplar]]:
+    """Label the transcript's speakers from the voiceprints and merge those that are the
+    same known person. Returns the matches of the remaining speakers and the exemplars
+    under their (possibly merged) speakers."""
+    matches = match_speakers(make_matcher(db, model_id, config), group(exemplars),
+                             weak_speakers(exemplars), channel_types(exemplars))
+    apply_matches(transcript, matches)
+    if config.speakers.merge_known:
+        merged = merge_known(transcript, matches)
+        matches = {sid: m for sid, m in matches.items() if sid not in merged}
+        exemplars = [replace(e, speaker_id=merged.get(e.speaker_id, e.speaker_id))
+                     for e in exemplars]
+    return matches, exemplars
+
+
 def process_session(session_dir: Path | None, audio: Audio, transcript: Transcript,
-                    embedder: Embedder, config: Config, db: VoiceprintDB | None = None,
-                    channel_type: str | None = None) -> dict[str, Match]:
+                    embedder: Embedder, config: Config, db: VoiceprintDB | None = None
+                    ) -> dict[str, Match]:
     """Extract (and, if allowed, store) exemplars; identify speakers if enabled."""
     s = config.speakers
     exemplars = extract_exemplars(audio, transcript, embedder)
-    if s.store_voiceprints and session_dir is not None:
-        save_exemplars(session_dir, exemplars, embedder.model_id,
-                       make_cipher(s.encrypt_voiceprints))
+
+    def store() -> None:
+        if s.store_voiceprints and session_dir is not None:
+            save_exemplars(session_dir, exemplars, embedder.model_id,
+                           make_cipher(s.encrypt_voiceprints))
+
+    store()  # first, so that they are kept if identification fails
     if not s.identify_known or not exemplars:
         return {}
+    speakers = set(transcript.speakers)
     own_db = db is None
     db = db or open_db(config)
     try:
-        matches = match_speakers(make_matcher(db, embedder.model_id, config, channel_type),
-                                 group(exemplars), weak_speakers(exemplars))
+        matches, exemplars = identify_exemplars(transcript, embedder.model_id, exemplars,
+                                                config, db)
     finally:
         if own_db:
             db.close()
-    apply_matches(transcript, matches)
+    if set(transcript.speakers) != speakers:
+        store()
     return matches
 
 
@@ -326,14 +421,15 @@ def enroll_audio(db: VoiceprintDB, name: str, audio: np.ndarray, consent: bool,
     vectors = [embedder.embed(c) for c in chunks]
     _, added = enroll_vectors(db, name, embedder.model_id, vectors,
                               [len(c) / SAMPLE_RATE for c in chunks], consent, config,
-                              source=source)
+                              channel_type(chunks), source)
     return len(chunks), added
 
 
 def enroll_vectors(db: VoiceprintDB, name: str, model_id: str, vectors: list[np.ndarray],
                    durations: list[float], consent: bool, config: Config,
-                   channel_type: str = "unknown", source: str | None = None) -> tuple[int, int]:
-    """Add exemplars for ``name`` (created if needed). Returns (person_id, #added)."""
+                   kind: str = UNKNOWN, source: str | None = None) -> tuple[int, int]:
+    """Add exemplars for ``name`` (created if needed), all from channel type ``kind``.
+    Returns (person_id, #added)."""
     if not config.speakers.store_voiceprints:
         raise PermissionError("Voiceprint storage is disabled (speakers.store_voiceprints)")
     person = db.find_person(name)
@@ -345,7 +441,7 @@ def enroll_vectors(db: VoiceprintDB, name: str, model_id: str, vectors: list[np.
         db.set_consent(person.id, True)
     elif not person.consent_at:
         raise PermissionError(f"No consent recorded for {name}")
-    added = db.add_exemplars(person.id, model_id, vectors, durations, channel_type, source,
+    added = db.add_exemplars(person.id, model_id, vectors, durations, kind, source,
                              max_per_person=config.speakers.max_exemplars_per_person)
     return person.id, added
 
@@ -383,9 +479,12 @@ def name_speaker(session_dir: Path, transcript_path: Path, speaker_id: str, name
         own_db = db is None
         db = db or open_db(config)
         try:
-            person_id, added = enroll_vectors(
-                db, name, model_id, [e.vector for e in mine], [e.duration for e in mine],
-                consent, config, source=session_dir.name)
+            for kind in sorted({e.channel_type for e in mine}):
+                same = [e for e in mine if e.channel_type == kind]
+                person_id, n = enroll_vectors(
+                    db, name, model_id, [e.vector for e in same], [e.duration for e in same],
+                    consent, config, kind, source=session_dir.name)
+                added += n
         finally:
             if own_db:
                 db.close()
@@ -397,19 +496,20 @@ def name_speaker(session_dir: Path, transcript_path: Path, speaker_id: str, name
 class SessionIdentity:
     """Identification for one session: live matching and end-of-session processing."""
 
-    def __init__(self, config: Config, embedder: Embedder, db: VoiceprintDB | None = None,
-                 channel_type: str | None = None) -> None:
-        self.config, self.embedder, self.channel_type = config, embedder, channel_type
+    def __init__(self, config: Config, embedder: Embedder,
+                 db: VoiceprintDB | None = None) -> None:
+        self.config, self.embedder = config, embedder
         self.db = db or open_db(config)
-        self.matcher = (make_matcher(self.db, embedder.model_id, config, channel_type)
+        self.matcher = (make_matcher(self.db, embedder.model_id, config)
                         if config.speakers.identify_known else None)
 
-    def live_matches(self, embeddings: dict[str, list[np.ndarray]]) -> dict[str, Match]:
+    def live_matches(self, embeddings: dict[str, list[np.ndarray]],
+                     kinds: dict[str, str] | None = None) -> dict[str, Match]:
         if self.matcher is None or self.matcher.empty:
             return {}
-        return match_speakers(self.matcher, embeddings)
+        return match_speakers(self.matcher, embeddings, kinds=kinds)
 
     def finalize(self, session_dir: Path, audio: Audio,
                  transcript: Transcript) -> dict[str, Match]:
         return process_session(session_dir, audio, transcript, self.embedder, self.config,
-                               self.db, self.channel_type)
+                               self.db)

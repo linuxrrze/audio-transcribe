@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from transcribe.audio.bandwidth import NARROWBAND, WIDEBAND
+
 DEFAULT_THRESHOLD = 0.4  # cosine similarity; tuned on AMI + synthetic radio play
 # Telephone-band audio (300-3400 Hz) makes different voices more alike: their typical
 # similarity rises from ~0.1 to ~0.35 while the same voice stays ~0.7. At 0.4 people got
@@ -37,6 +39,7 @@ class LiveSpeakerTracker:
         # duration-weighted sums of unit vectors; None until a speaker's first embedding
         self._centroids: dict[str, np.ndarray | None] = {}
         self._embeddings: dict[str, list[np.ndarray]] = {}
+        self._narrowband: dict[str, bool] = {}  # by the speaker's last piece
         self.last_speaker: str | None = None
 
     @property
@@ -45,6 +48,10 @@ class LiveSpeakerTracker:
 
     def embeddings_by_speaker(self) -> dict[str, list[np.ndarray]]:
         return {sid: list(v) for sid, v in self._embeddings.items()}
+
+    def channel_types(self) -> dict[str, str]:
+        return {sid: NARROWBAND if narrow else WIDEBAND
+                for sid, narrow in self._narrowband.items()}
 
     def assign(self, key: str, embedding: np.ndarray | None, duration: float,
                narrowband: bool = False) -> tuple[str, dict[str, str]]:
@@ -68,6 +75,7 @@ class LiveSpeakerTracker:
         old = self._centroids.get(speaker)
         self._centroids[speaker] = weight * v if old is None else old + weight * v
         self._embeddings.setdefault(speaker, []).append(v)
+        self._narrowband[speaker] = narrowband
         self.last_speaker = speaker
         return speaker, {}
 

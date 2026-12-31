@@ -10,6 +10,8 @@
     python -m transcribe.bench.suite run NAME --data ami synth-de-piper --split dev
         [--conditions clean noise:10 phone] [--set speakers.diarize_threshold=0.4,0.5]
         [--set asr.model=small,large-v3-turbo] [--live] [--full] [--limit N]
+    python -m transcribe.bench.suite identify NAME --data ami --conditions clean phone
+        [--enroll clean phone clean/phone] [--set speakers.match_margin=0.05,0.1]
     python -m transcribe.bench.suite report NAME [--baseline FILE --tolerance 0.02]
         [--compare SECTION.KEY=VALUE]
 
@@ -26,7 +28,7 @@ import json
 import sys
 from pathlib import Path
 
-from transcribe.bench.suite import run, sources
+from transcribe.bench.suite import identify, run, sources
 from transcribe.bench.suite.data import Dataset, available, bench_dir
 from transcribe.core.config import Config
 
@@ -71,6 +73,18 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--user-config", action="store_true",
                    help="start from your config.toml instead of the defaults")
 
+    i = sub.add_parser("identify", help="are enrolled people recognised in later recordings?")
+    i.add_argument("name", help="name of this run (results folder)")
+    i.add_argument("--data", nargs="+", required=True)
+    i.add_argument("--split", default="dev", choices=["dev", "test", "all"])
+    i.add_argument("--conditions", nargs="+", default=["clean"],
+                   help="of the recordings in which people are recognised")
+    i.add_argument("--enroll", nargs="+", default=["clean"],
+                   help="condition(s) of the recording people are enrolled from; "
+                        "clean/phone = from both")
+    i.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=V1,V2")
+    i.add_argument("--jobs", type=int, default=4, help="recordings processed at once")
+
     p = sub.add_parser("report", help="summary table (and regression check)")
     p.add_argument("name")
     p.add_argument("--baseline", type=Path, help="summary.json to compare with")
@@ -110,6 +124,11 @@ def main(argv: list[str] | None = None) -> int:
         out = bench_dir() / "results" / args.name
         run.run(args.data, args.split, args.conditions, run.parse_grid(args.set), base, out,
                 args.limit, args.live, args.full)
+        return _report(out, None, 0.0, None)
+    elif args.cmd == "identify":
+        out = bench_dir() / "results" / args.name
+        identify.run_identify(args.data, args.split, args.conditions, args.enroll,
+                              run.parse_grid(args.set), Config(), out, args.jobs)
         return _report(out, None, 0.0, None)
     else:
         return _report(bench_dir() / "results" / args.name, args.baseline, args.tolerance,

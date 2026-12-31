@@ -8,6 +8,7 @@ from enum import Enum
 
 import numpy as np
 
+from transcribe.audio.bandwidth import NARROWBAND, UNKNOWN, WIDEBAND
 from transcribe.speakers.voiceprint_db import VoiceprintDB
 
 
@@ -40,39 +41,38 @@ class SpeakerMatcher:
     """
 
     def __init__(self, db: VoiceprintDB, model_id: str, high: float = 0.75, low: float = 0.60,
-                 margin: float = 0.10, top_k: int = 3, channel_type: str | None = None) -> None:
+                 margin: float = 0.10, top_k: int = 3) -> None:
         if low > high:
             raise ValueError("low threshold must not exceed high threshold")
         self.db, self.model_id = db, model_id
         self.high, self.low, self.margin, self.top_k = high, low, margin, top_k
-        self.channel_type = channel_type
         self.reload()
 
     def reload(self) -> None:
-        by_person: dict[int, list[np.ndarray]] = defaultdict(list)
-        preferred: dict[int, list[np.ndarray]] = defaultdict(list)
+        by_person: dict[int, list[tuple[str, np.ndarray]]] = defaultdict(list)
         for vp in self.db.voiceprints(self.model_id):
-            v = l2norm(vp.vector)
-            by_person[vp.person_id].append(v)
-            if self.channel_type and vp.channel_type == self.channel_type:
-                preferred[vp.person_id].append(v)
-        # Prefer exemplars recorded on the same channel type when available.
-        self._exemplars = {
-            pid: np.stack(preferred.get(pid) or vecs) for pid, vecs in by_person.items()
-        }
-        self._centroids = {pid: l2norm(m.mean(axis=0)) for pid, m in self._exemplars.items()}
+            by_person[vp.person_id].append((vp.channel_type, l2norm(vp.vector)))
+        self._exemplars = {ch: {pid: np.stack(_for_channel(vecs, ch))
+                                for pid, vecs in by_person.items()}
+                           for ch in (WIDEBAND, NARROWBAND, UNKNOWN)}
+        self._centroids = {ch: {pid: l2norm(m.mean(axis=0)) for pid, m in people.items()}
+                           for ch, people in self._exemplars.items()}
         self._names = {p.id: p.display_name for p in self.db.persons()}
 
     @property
     def empty(self) -> bool:
         return not self._exemplars
 
-    def score_all(self, embedding: np.ndarray) -> list[tuple[int, float]]:
+    def score_all(self, embedding: np.ndarray, channel_type: str = UNKNOWN
+                  ) -> list[tuple[int, float]]:
+        """(person, score), best first, against voiceprints suited to ``channel_type``."""
         e = l2norm(np.asarray(embedding, dtype=np.float32))
+        ch = channel_type if channel_type in self._exemplars else UNKNOWN
         scores = []
-        for pid, ex in self._exemplars.items():
+        for pid, ex in self._exemplars[ch].items():
             sims = np.sort(ex @ e)[::-1][: self.top_k]
-            scores.append((pid, 0.5 * float(self._centroids[pid] @ e) + 0.5 * float(sims.mean())))
+            scores.append((pid, 0.5 * float(self._centroids[ch][pid] @ e)
+                           + 0.5 * float(sims.mean())))
         return sorted(scores, key=lambda s: s[1], reverse=True)
 
     def _decide(self, pid: int, score: float, competitor: float) -> Match:
@@ -82,42 +82,47 @@ class SpeakerMatcher:
             return Match(pid, self._names.get(pid), score, Decision.SUGGEST)
         return Match(None, None, score, Decision.UNKNOWN)
 
-    def identify(self, embedding: np.ndarray) -> Match:
-        scores = self.score_all(embedding)
+    def identify(self, embedding: np.ndarray, channel_type: str = UNKNOWN) -> Match:
+        scores = self.score_all(embedding, channel_type)
         if not scores:
             return Match(None, None, 0.0, Decision.UNKNOWN)
         pid, score = scores[0]
         runner_up = scores[1][1] if len(scores) > 1 else -1.0
         return self._decide(pid, score, runner_up)
 
-    def identify_session(self, speakers: dict[str, list[np.ndarray]]) -> dict[str, Match]:
-        """Identify all speakers of a session jointly, one person per speaker.
+    def identify_session(self, speakers: dict[str, list[np.ndarray]],
+                         channel_types: dict[str, str] | None = None) -> dict[str, Match]:
+        """Identify all speakers of a session, each by the centroid of its exemplars.
 
-        Each speaker is scored by the centroid of its exemplars. Pairs are assigned
-        greedily by score; a pair's margin is measured against the best alternative for
-        both the speaker (other persons) and the person (other speakers).
+        Several speakers may be the same person: diarization splits people, the more the
+        longer the recording. So the margin is measured against other *persons* only, not
+        against other speakers of the session. But a middling score means less once a
+        better match for that person is in the session: only a person's best speaker is
+        suggested from the low threshold on, any other needs the high one.
         """
-        unknown = Match(None, None, 0.0, Decision.UNKNOWN)
-        if not speakers or self.empty:
-            return dict.fromkeys(speakers, unknown)
-        sids = list(speakers)
-        pids = list(self._exemplars)
-        table = np.full((len(sids), len(pids)), -1.0)
-        for i, sid in enumerate(sids):
-            if speakers[sid]:
-                centroid = l2norm(np.mean([l2norm(e) for e in speakers[sid]], axis=0))
-                row = dict(self.score_all(centroid))
-                table[i] = [row[p] for p in pids]
-        result = dict.fromkeys(sids, unknown)
-        free_s, free_p = set(range(len(sids))), set(range(len(pids)))
-        for flat in np.argsort(-table, axis=None):
-            i, j = divmod(int(flat), len(pids))
-            if i not in free_s or j not in free_p or table[i, j] < 0:
-                continue
-            others = [table[i, k] for k in range(len(pids)) if k != j]
-            others += [table[k, j] for k in range(len(sids)) if k != i]
-            result[sids[i]] = self._decide(pids[j], float(table[i, j]),
-                                           max(others, default=-1.0))
-            free_s.discard(i)
-            free_p.discard(j)
-        return result
+        types = channel_types or {}
+        result = {sid: self.identify(np.mean([l2norm(e) for e in vecs], axis=0),
+                                       types.get(sid, UNKNOWN))
+                  if vecs else Match(None, None, 0.0, Decision.UNKNOWN)
+                  for sid, vecs in speakers.items()}
+        best: dict[int | None, float] = {}
+        for m in result.values():
+            best[m.person_id] = max(m.score, best.get(m.person_id, 0.0))
+        return {sid: m if m.score >= self.high or m.score == best[m.person_id]
+                else Match(None, None, m.score, Decision.UNKNOWN)
+                for sid, m in result.items()}
+
+
+def _for_channel(vecs: list[tuple[str, np.ndarray]], channel_type: str) -> list[np.ndarray]:
+    """A person's voiceprints to compare with speech from ``channel_type``.
+
+    The telephone band changes a voice's embedding, so telephone speech is compared with
+    telephone voiceprints and wideband speech with the others - if the person has any.
+    """
+    if channel_type == NARROWBAND:
+        fit = [v for ch, v in vecs if ch == NARROWBAND]
+    elif channel_type == WIDEBAND:
+        fit = [v for ch, v in vecs if ch != NARROWBAND]
+    else:
+        fit = []
+    return fit or [v for _, v in vecs]

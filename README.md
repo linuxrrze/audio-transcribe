@@ -357,11 +357,19 @@ uv run tx speakers list | consent NAME --revoke | delete NAME | export F | impor
 - Each session stores a few **exemplar embeddings** per speaker (`exemplars.npz`, from
   ≥3 s pieces of clean speech that never span a pause). Naming a speaker enrolls them.
 - **Decisions:** a speaker is labelled only when the score is ≥ 0.75 *and* leads the best
-  competitor by ≥ 0.10 (one person per session speaker); 0.60–0.75 gives a suggestion.
+  other person by ≥ 0.10; 0.60–0.75 gives a suggestion.
   Calibrated for TitaNet-small with `python -m transcribe.bench.calibrate --sweep` on
   synthetic voices: 0 wrong labels with the same, a different, or a phone-like channel
   (strangers scored ≤ 0.66) - a phone-like channel mostly yields suggestions. Real
   recordings will differ; re-run the bench with your own data before relying on it.
+- **Split speakers:** long recordings often give one person several labels. Every label that
+  is confidently the same known person gets the name, and at the end of the session (or
+  after `refine` / `speakers identify`) these are merged into one speaker. Speakers you
+  named yourself are never merged away. `[speakers] merge_known = false` keeps them apart.
+- **Phone and wideband:** each voiceprint remembers whether it was learned from
+  telephone-band audio, and speech is compared with voiceprints of its own kind if the
+  person has any. So it helps to also name people once in a phone recording. Voiceprints
+  stored before this distinction count as wideband.
 - **Voiceprints belong to one voice model.** Since TitaNet-small replaced WeSpeaker
   ResNet34 as default, older voiceprints are not used (File → Voiceprints says how many);
   enroll those people again.

@@ -66,6 +66,9 @@ class SpeakerConfig:
     min_speaker_share: float = 0.03
     num_threads: int = 0  # 0 = half the CPU cores
     identify_known: bool = True  # label speakers that match stored voiceprints
+    # Diarization splits people in long recordings: merge speakers that are confidently
+    # recognised as the same person (at the end of a session, not in the live view)
+    merge_known: bool = True
     store_voiceprints: bool = True  # False: never persist embeddings (sessions or DB)
     encrypt_voiceprints: bool = False  # encrypt at rest (key in OS keyring); 'secure' extra
     # Calibrated with `python -m transcribe.bench.calibrate --sweep` (TitaNet-small,

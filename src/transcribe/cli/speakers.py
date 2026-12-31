@@ -206,27 +206,27 @@ def speakers_name(
 @speakers_app.command(
     "identify", help=_("Re-identify a session's speakers against the current voiceprints."))
 def speakers_identify(session: SessionArg, db: DbOption = None) -> None:
+    from transcribe.sessions import keep_version
     from transcribe.speakers.crypto import make_cipher
     from transcribe.speakers.identity import (
-        apply_matches,
-        group,
+        identify_exemplars,
         load_exemplars,
-        make_matcher,
-        match_speakers,
-        weak_speakers,
+        save_exemplars,
     )
 
     config, store = _open(db)
     path = session_store.resolve_transcript(session)
     transcript = Transcript.load(path)
     try:
-        model_id, exemplars = load_exemplars(session,
-                                             make_cipher(config.speakers.encrypt_voiceprints))
+        cipher = make_cipher(config.speakers.encrypt_voiceprints)
+        model_id, exemplars = load_exemplars(session, cipher)
     except (FileNotFoundError, RuntimeError) as e:
         raise _fail(e) from e
-    matches = match_speakers(make_matcher(store, model_id, config), group(exemplars),
-                             weak_speakers(exemplars))
-    apply_matches(transcript, matches)
+    before = set(transcript.speakers)
+    _matches, exemplars = identify_exemplars(transcript, model_id, exemplars, config, store)
+    if set(transcript.speakers) != before:  # speakers merged: keep the old transcript
+        keep_version(path)
+        save_exemplars(session, exemplars, model_id, cipher)
     transcript.save(path)
     table = Table(_("Speaker"), _("Label"), _("Suggestion"), _("Score"))
     for sid, spk in transcript.speakers.items():

@@ -31,6 +31,7 @@ from transcribe.audio.base import SAMPLE_RATE
 from transcribe.bench.suite import augment, metrics
 from transcribe.bench.suite.data import Dataset, Recording, bench_dir
 from transcribe.core.config import Config
+from transcribe.speakers.embedder import Embedder
 from transcribe.storage.transcript_model import Word
 
 ProgressFn = Callable[[str], None]
@@ -155,12 +156,42 @@ def load_audio_for(ds: Dataset, rec: Recording, condition: str) -> np.ndarray:
     return augment.apply(audio, condition, seed)
 
 
+def offline_words(rec: Recording, condition: str, audio: Callable[[], np.ndarray], c: Config,
+                  engines: Engines, embedder: Embedder | None = None
+                  ) -> tuple[list[Word], dict[str, float]]:
+    """Words with speaker labels from the "fast" offline pipeline, and its metrics."""
+    from transcribe.diarize.align import Turn, assign_speakers
+    from transcribe.diarize.resegment import resegment, speaker_count, speech_per_speaker
+    from transcribe.vad.silero import threshold_for
+
+    cache = cache_dir(rec, condition)
+    vad = threshold_for(audio(), c.asr.vad_threshold, c.asr.vad_threshold_narrowband)
+    asr = _cached(cache / f"asr-{_asr_key(c, rec.language, vad)}.json", lambda: _asr(
+        engines.asr(c), audio(), rec.language))
+    dia = _cached(cache / f"dia-{_dia_key(c)}.json",
+                  lambda: _diarize(engines.diarizer(c), audio()))
+    words = [Word(t, a, b, p) for t, a, b, p in asr["words"]]
+    turns = [Turn(a, b, s) for a, b, s in dia["turns"]]
+    assign_speakers(words, turns)
+    spans = [(t.t0, t.t1, t.speaker_id) for t in turns]
+    m = {"diarizer_der": metrics.der(rec.ref_turns(), spans, 0.25).rate}
+    if c.speakers.resegment and turns:
+        k = speaker_count(speech_per_speaker(spans), min_share=c.speakers.min_speaker_share)
+        resegment(words, audio(), embedder or engines.embedder(c), max_speakers=k,
+                  count=c.speakers.speaker_count)
+    m["rtf_asr"] = asr["seconds"] / max(rec.duration, 1e-9)
+    m["rtf_diarize"] = dia["seconds"] / max(rec.duration, 1e-9)
+    return words, m
+
+
+def cache_dir(rec: Recording, condition: str) -> Path:
+    return bench_dir() / "cache" / rec.dataset / rec.id / condition.replace(":", "_")
+
+
 def evaluate(ds: Dataset, rec: Recording, condition: str, c: Config, overrides: dict,
              engines: Engines, live: bool = False, full: bool = False) -> Result:
-    from transcribe.diarize.align import assign_speakers, words_to_segments
-    from transcribe.diarize.resegment import resegment, speaker_count, speech_per_speaker
+    from transcribe.diarize.align import words_to_segments
 
-    cache = bench_dir() / "cache" / rec.dataset / rec.id / condition.replace(":", "_")
     audio_box: list[np.ndarray] = []
 
     def audio() -> np.ndarray:
@@ -168,31 +199,10 @@ def evaluate(ds: Dataset, rec: Recording, condition: str, c: Config, overrides: 
             audio_box.append(load_audio_for(ds, rec, condition))
         return audio_box[0]
 
-    m: dict[str, float] = {}
     if full:
-        hyp_words, m = _full(cache, rec, audio, c, engines)
+        hyp_words, m = _full(cache_dir(rec, condition), rec, audio, c, engines)
     else:
-        from transcribe.vad.silero import threshold_for
-
-        vad = threshold_for(audio(), c.asr.vad_threshold, c.asr.vad_threshold_narrowband)
-        asr = _cached(cache / f"asr-{_asr_key(c, rec.language, vad)}.json", lambda: _asr(
-            engines.asr(c), audio(), rec.language))
-        dia = _cached(cache / f"dia-{_dia_key(c)}.json",
-                      lambda: _diarize(engines.diarizer(c), audio()))
-        from transcribe.diarize.align import Turn
-
-        hyp_words = [Word(t, a, b, p) for t, a, b, p in asr["words"]]
-        turns = [Turn(a, b, s) for a, b, s in dia["turns"]]
-        assign_speakers(hyp_words, turns)
-        m["diarizer_der"] = metrics.der(rec.ref_turns(), [(t.t0, t.t1, t.speaker_id)
-                                                          for t in turns], 0.25).rate
-        if c.speakers.resegment and turns:
-            k = speaker_count(speech_per_speaker([(t.t0, t.t1, t.speaker_id) for t in turns]),
-                              min_share=c.speakers.min_speaker_share)
-            resegment(hyp_words, audio(), engines.embedder(c), max_speakers=k,
-                      count=c.speakers.speaker_count)
-        m["rtf_asr"] = asr["seconds"] / max(rec.duration, 1e-9)
-        m["rtf_diarize"] = dia["seconds"] / max(rec.duration, 1e-9)
+        hyp_words, m = offline_words(rec, condition, audio, c, engines)
     segs = words_to_segments(hyp_words, max_pause=1.0)
     hyp_turns = [(s.t0, s.t1, s.speaker_id or "?") for s in segs]
     _score(rec, hyp_words, hyp_turns, m)
@@ -332,6 +342,12 @@ RATES = {  # summary metric -> (error fields, total field); lower is better
     "impurity": (["purity_errors"], "purity_total"),
     "live DER": (["live_der_errors"], "live_der_total"),
     "live impurity": (["live_purity_errors"], "live_purity_total"),
+    # known people (`identify`, see identify.py)
+    "not named": (["id_not_named"], "id_known_total"),
+    "not even suggested": (["id_missed"], "id_known_total"),
+    "wrong name": (["id_wrong"], "id_total"),
+    "wrong label": (["id_wrong_label"], "id_total"),
+    "wrong suggestion": (["id_wrong_suggestion"], "id_total"),
 }
 
 
@@ -373,7 +389,9 @@ def summarize(results: Iterable[Result], bootstrap: int = 1000, seed: int = 0) -
 
 
 def markdown(rows: list[Row]) -> str:
-    cols = ["WER", "cpWER", "DER", "DER (no collar)", "impurity", "live DER", "live impurity"]
+    cols = ["WER", "cpWER", "DER", "DER (no collar)", "impurity", "live DER", "live impurity",
+            "not named", "not even suggested", "wrong name", "wrong label",
+            "wrong suggestion"]
     used = [c for c in cols if any(c in r for r in rows)]
     head = ["dataset", "condition", "config", "n", "h", *used, "spk err", "RTF"]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]

@@ -271,3 +271,74 @@ def test_cli_list_and_report(demo, bench_home, capsys):
     base.write_text(json.dumps(rows))
     assert main(["report", "r", "--baseline", str(base)]) == 1  # 10 % vs 0 %: regression
     assert main(["report", "r", "--compare", "x.t=1"]) == 2  # no such setting
+
+
+def test_identify_enrolls_and_recognises_across_recordings(bench_home, monkeypatch, tmp_path):
+    """Four people in three recordings; in r2 the pipeline splits Ann into two labels."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from transcribe.bench.suite import identify
+    from transcribe.speakers.identity import Exemplar
+
+    people = ["Ann", "Bob", "Cem", "Dia"]
+    ds = Dataset("series")
+    turns = [RefTurn(i * 10, i * 10 + 8, p, "one two three") for i, p in enumerate(people)]
+    turns.append(RefTurn(40, 48, "Ann", "four five six"))
+    ds.write([Recording(f"r{n}", "series", "dev", "x", "en", turns,
+                        meta={"duration_s": 50.0}) for n in (1, 2, 3)])
+
+    def prepare(ds_name, rec, condition, c):
+        labels = ["S1", "S2", "S3", "S4", "S5" if rec.id == "r2" else "S1"]
+        words = [Word(f" {w}", t.t0 + 2 * k, t.t0 + 2 * k + 2, 1.0, sid)
+                 for t, sid in zip(turns, labels, strict=True)
+                 for k, w in enumerate(t.text.split())]
+        exemplars = [Exemplar(sid, np.eye(8, dtype=np.float32)[people.index(t.speaker)], 6.0,
+                              f"seg-{i}")
+                     for i, (t, sid) in enumerate(zip(turns, labels, strict=True))]
+        return identify.Prepared(identify._transcript(words), exemplars)
+
+    monkeypatch.setattr(identify, "_prepare", prepare)
+    monkeypatch.setattr(identify, "ProcessPoolExecutor", lambda n, _ctx: ThreadPoolExecutor(n))
+    results = identify.run_identify(["series"], "dev", ["clean"], ["clean"],
+                                    run.parse_grid(["speakers.merge_known=yes,no"]), Config(),
+                                    tmp_path, progress=lambda m: None)
+    by = {(r.recording, r.config.endswith("yes")): r.metrics for r in results}
+    assert set(by) == {(r, m) for r in ("r2", "r3") for m in (True, False)}  # r1: enrollment
+    for m in by.values():
+        assert m["id_known_total"] == 30 and m["id_total"] == 60  # both folds together
+        assert m["id_not_named"] == m["id_missed"] == m["id_wrong"] == 0
+    # merged only in the fold in which Ann is enrolled
+    assert by["r2", True]["hyp_speakers"] == 4.5 and by["r2", False]["hyp_speakers"] == 5
+    assert by["r2", True]["cpwer_errors"] < by["r2", False]["cpwer_errors"]
+
+
+def test_identify_score_and_embedding_cache(tmp_path):
+    from transcribe.bench.suite import identify
+    from transcribe.storage.transcript_model import Segment, Speaker, Transcript
+
+    rec = Recording("r", "d", "dev", "x", "en", [RefTurn(0, 4, "Ann"), RefTurn(4, 6, "Bob"),
+                                                 RefTurn(6, 6.5, "Cem")])
+    t = Transcript([Segment(0, 1, speaker_id="S1"), Segment(1, 3, speaker_id="S2"),
+                    Segment(3, 6, speaker_id="S3"), Segment(6, 7, speaker_id="S1")],
+                   {"S1": Speaker("S1", "Ann", 1), "S2": Speaker("S2", "Speaker 2",
+                                                                 suggestion="Ann"),
+                    "S3": Speaker("S3", "Speaker 3")})
+    assert identify.score(rec, t, {"Ann"}) == {
+        "id_not_named": 3, "id_missed": 1, "id_wrong": 0.5, "id_wrong_label": 0,
+        "id_wrong_suggestion": 0, "id_known_total": 4, "id_total": 6.5}
+
+    calls = []
+
+    class Embedder:
+        model_id = "m"
+
+        def embed(self, audio):
+            calls.append(len(audio))
+            return np.float32([audio.sum(), 1])
+
+    for _ in range(2):
+        cache = identify.CachingEmbedder(Embedder, "m", tmp_path / "emb-m.npz")
+        assert cache.embed(np.ones(3, np.float32)).tolist() == [3, 1]
+        assert cache.embed(np.ones(2, np.float32)).tolist() == [2, 1]
+        cache.save()
+    assert calls == [3, 2]  # the second time from the file

@@ -288,7 +288,8 @@ class LiveSession:
 
     def _identify(self, t: float) -> None:
         assert self.tracker is not None and self.identity is not None
-        matches = self.identity.live_matches(self.tracker.embeddings_by_speaker())
+        matches = self.identity.live_matches(self.tracker.embeddings_by_speaker(),
+                                             self.tracker.channel_types())
         for sid in apply_matches(self.transcript, matches):
             spk, m = self.transcript.speakers[sid], matches[sid]
             self.bus.publish(SpeakerIdentified(t, sid, spk.label, spk.person_id,

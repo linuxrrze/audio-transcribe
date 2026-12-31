@@ -102,18 +102,50 @@ def make_db_with(db, people):
         db.add_exemplars(p.id, "m", [near(v) for _ in range(3)], [3, 3, 3])
 
 
-def test_identify_session_is_one_to_one(db):
+def test_split_speaker_is_recognised_under_every_label(db):
     ann, bob = voice(), voice()
     make_db_with(db, {"Ann": ann, "Bob": bob})
+    res = SpeakerMatcher(db, "m").identify_session(
+        {"S1": [near(ann)], "S2": [near(bob)], "S3": [near(ann)], "S4": [voice()], "S5": []})
+    assert {sid: (r.name, r.decision) for sid, r in res.items()} == {
+        "S1": ("Ann", Decision.KNOWN), "S2": ("Bob", Decision.KNOWN),
+        "S3": ("Ann", Decision.KNOWN), "S4": (None, Decision.UNKNOWN),
+        "S5": (None, Decision.UNKNOWN)}
+
+
+def test_only_the_best_speaker_is_suggested_at_a_middling_score(db):
+    axes = np.eye(DIM, dtype=np.float32)
+    db.add_exemplars(db.add_person("Ann", consent=True).id, "m", [axes[0]], [3])
+
+    def scoring(x):
+        return [x * axes[0] + np.sqrt(1 - x * x) * axes[1]]
+
+    m = SpeakerMatcher(db, "m", high=0.75, low=0.6)
+    res = m.identify_session({"S1": scoring(0.7), "S2": scoring(0.65)})
+    assert [r.decision for r in res.values()] == [Decision.SUGGEST, Decision.UNKNOWN]
+    res = m.identify_session({"S1": scoring(0.7), "S2": scoring(0.9)})
+    assert [r.decision for r in res.values()] == [Decision.UNKNOWN, Decision.KNOWN]
+
+
+def test_voiceprints_of_the_same_channel_type_are_preferred(db):
+    wide, phone, old = np.eye(DIM, dtype=np.float32)[:3]
+    ann = db.add_person("Ann", consent=True)
+    for v, kind in ((wide, "wideband"), (phone, "narrowband"), (old, "unknown")):
+        db.add_exemplars(ann.id, "m", [v], [3], kind)
+    bob = db.add_person("Bob", consent=True)  # never heard on the phone
+    bob_voice = np.eye(DIM, dtype=np.float32)[3]
+    db.add_exemplars(bob.id, "m", [bob_voice], [3], "wideband")
     m = SpeakerMatcher(db, "m")
-    res = m.identify_session({"S1": [near(ann)], "S2": [near(bob)], "S3": [near(ann)]})
-    names = {sid: (r.name, r.decision) for sid, r in res.items()}
-    assert names["S2"] == ("Bob", Decision.KNOWN)
-    # Two session speakers sound like Ann: only one can be Ann, and with a competitor this
-    # close neither gets a confident label.
-    ann_like = [names["S1"], names["S3"]]
-    assert sum(n == "Ann" for n, _ in ann_like) == 1
-    assert all(d is not Decision.KNOWN for _, d in ann_like)
+
+    def score(v, kind, who=ann):
+        return dict(m.score_all(v, kind))[who.id]
+
+    assert score(phone, "narrowband") == pytest.approx(1)
+    assert score(wide, "narrowband") == pytest.approx(0)
+    assert score(phone, "wideband") == pytest.approx(0)
+    assert score(old, "wideband") > 0.5  # stored before channel types: still used
+    assert score(phone, "unknown") > 0.3  # everything
+    assert score(bob_voice, "narrowband", bob) == pytest.approx(1)  # better than nothing
 
 
 def test_margin_turns_ambiguous_match_into_suggestion(db):
@@ -160,6 +192,103 @@ def test_exemplars_roundtrip(tmp_path, key, encrypted):
     assert np.allclose(back[0].vector, ex[0].vector)
 
 
+def test_exemplars_come_from_the_whole_recording():
+    """S1 is Ann in the first half (long lines) and someone else in the second."""
+    segs, t = [], 0
+    for i in range(20):
+        d = 6 if i < 10 else 4
+        segs.append(Segment(t, t + d, [Word(" a", t, t + d)], "S1", id=str(i)))
+        t += d + 1
+    ex = extract_exemplars(np.full(t * SAMPLE_RATE, 0.1, np.float32), transcript_with(segs),
+                           FakeEmbedder(), per_speaker=4)
+    assert [e.segment_id for e in ex] == ["0", "5", "10", "15"]  # of the 16 longest
+    assert len({e.segment_id for e in extract_exemplars(
+        np.full(t * SAMPLE_RATE, 0.1, np.float32), transcript_with(segs), FakeEmbedder())}) == 8
+
+
+def test_exemplars_know_their_channel_type(tmp_path):
+    noise = rng.normal(size=8 * SAMPLE_RATE).astype(np.float32) * 0.1
+    spectrum = np.fft.rfft(noise)
+    spectrum[np.fft.rfftfreq(len(noise), 1 / SAMPLE_RATE) > 3400] = 0
+    phone = np.fft.irfft(spectrum, len(noise)).astype(np.float32)
+    # one of two participants of the same recording has dialled in
+    segs = [Segment(0, 8, [Word(" a", 0, 8)], "S1", id="1"),
+            Segment(8, 16, [Word(" b", 8, 16)], "S2", id="2")]
+    ex = extract_exemplars(np.concatenate([noise, phone]), transcript_with(segs), FakeEmbedder())
+    expected = {"S1": "wideband", "S2": "narrowband"}
+    assert identity.channel_types(ex) == expected
+    save_exemplars(tmp_path, ex, "m")
+    assert identity.channel_types(load_exemplars(tmp_path)[1]) == expected
+
+
+def known(name="Ann", pid=1):
+    return Match(pid, name, 0.9, Decision.KNOWN)
+
+
+def split_transcript():
+    """S1 (3 s), S2 (5 s), S3 (1 s), S4 (2 s), one after the other."""
+    t, segs = 0, []
+    for i, seconds in enumerate((3, 5, 1, 2), 1):
+        segs.append(Segment(t, t + seconds, [Word(" x", t, t + seconds, speaker_id=f"S{i}")],
+                            f"S{i}", id=str(i)))
+        t += seconds
+    return transcript_with(segs)
+
+
+def test_merge_known_joins_labels_of_one_person():
+    t = split_transcript()
+    matches = {"S1": known(), "S2": known(), "S3": Match(1, "Ann", 0.7, Decision.SUGGEST),
+               "S4": known("Bob", 2)}
+    apply_matches(t, matches)
+    assert identity.merge_known(t, matches) == {"S1": "S2"}  # into the one with more speech
+    assert [s.speaker_id for s in t.segments] == ["S2", "S2", "S3", "S4"]
+    assert t.segments[0].words[0].speaker_id == "S2"
+    assert set(t.speakers) == {"S2", "S3", "S4"} and t.speakers["S2"].label == "Ann"
+
+
+def test_merge_known_respects_names_given_by_the_user():
+    t = split_transcript()
+    t.speakers["S1"] = Speaker("S1", "Ann", None, confirmed=True)  # named without enrolling
+    t.speakers["S2"] = Speaker("S2", "Carla", None, confirmed=True)
+    matches = {sid: known() for sid in ("S1", "S2", "S3")}
+    apply_matches(t, matches)
+    assert identity.merge_known(t, matches) == {"S3": "S1"}
+    assert t.speakers["S2"].label == "Carla" and t.speakers["S1"].confirmed
+
+
+def test_merge_known_keeps_people_talking_at_once_apart():
+    segs = [Segment(0, 5, [Word(" x", 0, 5)], "S1", channel_id="mic", id="1"),
+            Segment(1, 4, [Word(" y", 1, 4)], "S2", channel_id="system", id="2")]
+    t = transcript_with(segs)
+    matches = {"S1": known(), "S2": known()}
+    assert identity.merge_known(t, matches) == {} and len(t.speakers) == 2
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_process_session_merges_split_person(tmp_path, db, merge):
+    voices = {0.1: voice(), 0.2: voice()}  # loudness -> voice
+
+    class ByLoudness:
+        model_id = "m"
+
+        def embed(self, audio):
+            return near(voices[round(float(audio[0]), 1)], 0.02)
+
+    make_db_with(db, {"Ann": voices[0.1]})
+    segs = [Segment(i * 4, i * 4 + 4, [Word(" x", i * 4, i * 4 + 4, speaker_id=sid)], sid,
+                    id=str(i)) for i, sid in enumerate(("S1", "S2", "S3"))]
+    audio = np.repeat(np.float32([0.1, 0.2, 0.1]), 4 * SAMPLE_RATE)
+    config = Config()
+    config.speakers.merge_known = merge
+    t = transcript_with(segs)
+    matches = identity.process_session(tmp_path, audio, t, ByLoudness(), config, db)
+    left = {"S1", "S2"} if merge else {"S1", "S2", "S3"}
+    assert set(t.speakers) == set(matches) == left
+    assert [t.speakers[s.speaker_id].label for s in t.segments] == ["Ann", "Speaker 2", "Ann"]
+    # the stored exemplars follow
+    assert {e.speaker_id for e in load_exemplars(tmp_path)[1]} == left
+
+
 def test_apply_matches_respects_confirmed():
     t = Transcript(speakers={"S1": Speaker("S1", "Speaker 1"),
                              "S2": Speaker("S2", "Speaker 2"),
@@ -187,12 +316,13 @@ def test_enroll_requires_consent_and_storage(db):
 def test_name_speaker_enrolls_and_confirms(tmp_path, db):
     t = transcript_with([Segment(0, 3, [Word(" hi", 0, 3)], "S2", id="1")])
     t.save(tmp_path / "transcript.json")
-    save_exemplars(tmp_path, [Exemplar("S2", voice(), 3.0, "1")], "m")
+    save_exemplars(tmp_path, [Exemplar("S2", voice(), 3.0, "1", "narrowband")], "m")
     added = name_speaker(tmp_path, tmp_path / "transcript.json", "S2", "Ann", Config(),
                          consent=True, db=db)
     assert added == 1
     spk = Transcript.load(tmp_path / "transcript.json").speakers["S2"]
     assert (spk.label, spk.confirmed, spk.person_id) == ("Ann", True, db.find_person("Ann").id)
+    assert [vp.channel_type for vp in db.voiceprints("m")] == ["narrowband"]
 
 
 # --- live --------------------------------------------------------------------------------
