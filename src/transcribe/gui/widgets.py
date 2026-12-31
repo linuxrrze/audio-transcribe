@@ -3,9 +3,21 @@ widening windows."""
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QComboBox, QLineEdit
+from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLabel, QLineEdit
 
 MIN_COMBO_CHARS = 16  # compact combo boxes: at least this many characters wide
+
+
+def heading(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setProperty("role", "heading")
+    return label
+
+
+def inset[S: QAbstractSpinBox](box: S) -> S:
+    """Space left of the number (Qt ignores a style sheet's left padding here)."""
+    box.lineEdit().setTextMargins(6, 0, 0, 0)
+    return box
 
 
 def compact_combo(combo: QComboBox) -> QComboBox:
@@ -36,5 +48,4 @@ def path_text(text: str) -> QLineEdit:
     field.setFrame(False)
     field.setToolTip(text)
     field.setCursorPosition(0)
-    field.setStyleSheet("QLineEdit { background: transparent; }")
     return field

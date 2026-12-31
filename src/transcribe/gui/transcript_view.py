@@ -9,14 +9,17 @@ from __future__ import annotations
 import html
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QTimer, QUrl, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QMenu, QTextBrowser
 
 from transcribe.export.base import fmt_clock
+from transcribe.gui import theme
 from transcribe.gui.colors import speaker_color
 from transcribe.i18n import _, display_label, ngettext
 from transcribe.storage.transcript_model import Speaker, Transcript
+
+PARAGRAPH = "margin:0 0 12px 0;line-height:130%;"
 
 
 @dataclass
@@ -40,6 +43,7 @@ class TranscriptView(QTextBrowser):
         super().__init__(parent)
         self.editable = False
         self._order: list[str] = []  # segment id per text block, as rendered
+        self.document().setDocumentMargin(14)
         self.setOpenLinks(False)
         self.anchorClicked.connect(self._on_anchor)
         self._segs: dict[str, _Seg] = {}
@@ -59,6 +63,11 @@ class TranscriptView(QTextBrowser):
         bar.valueChanged.connect(self._scrolled)
         bar.rangeChanged.connect(self._range_changed)
         self._timer.start()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self._mark()  # colours for light/dark
 
     # --- model -------------------------------------------------------------------------
     def clear_all(self) -> None:
@@ -135,25 +144,27 @@ class TranscriptView(QTextBrowser):
         bar = self.verticalScrollBar()
         follow, position = self._follow, bar.value()
         multi = len({s.channel for s in self._segs.values()} | set(self._partials)) > 1
+        c = theme.colors()
         parts = []
         self._order = []
         for seg in sorted(self._segs.values(), key=lambda s: s.t0):
             self._order.append(seg.id)
             color = speaker_color(seg.speaker)
-            bg = ' style="background-color: rgba(255, 200, 0, 0.25);"' \
-                if seg.id == self._current else ""
-            channel = (f'<span style="color:#888;">[{html.escape(seg.channel)}]</span> '
-                       if multi and seg.channel else "")
+            bg = f"background-color:{c.selection};" if seg.id == self._current else ""
+            channel = f" · {html.escape(seg.channel)}" if multi and seg.channel else ""
             speaker = self.label(seg.speaker)
-            spk = (f'<b style="color:{color};">{html.escape(speaker)}:</b> ' if speaker else "")
+            spk = (f'<b style="color:{color};">{html.escape(speaker)}</b>&nbsp; ' if speaker
+                   else "")
+            # one block per segment (see segments_at): the header ends with a line break
             parts.append(
-                f'<p{bg}><a href="seek:{seg.t0:.3f}" style="color:#888;text-decoration:none;">'
-                f'[{fmt_clock(seg.t0)}]</a> {channel}{spk}{html.escape(seg.text)}</p>')
+                f'<p style="{PARAGRAPH}{bg}">{spk}<a href="seek:{seg.t0:.3f}" '
+                f'style="color:{c.muted};text-decoration:none;font-size:small;">'
+                f'{fmt_clock(seg.t0)}{channel}</a><br>{html.escape(seg.text)}</p>')
         for channel, (committed, pending) in self._partials.items():
             if committed or pending:
-                tag = f"[{html.escape(channel)}] " if multi else ""
-                parts.append(f'<p style="color:#888;">… {tag}{html.escape(committed)} '
-                             f'<i>{html.escape(pending)}</i></p>')
+                tag = f"{html.escape(channel)}: " if multi else ""
+                parts.append(f'<p style="{PARAGRAPH}color:{c.muted};">… {tag}'
+                             f'{html.escape(committed)} <i>{html.escape(pending)}</i></p>')
         self._rendering = True  # setHtml() scrolls to the top: not a user action
         try:
             self.setHtml("".join(parts))

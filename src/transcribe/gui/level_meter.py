@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QDialog,
     QGridLayout,
@@ -29,6 +29,8 @@ from transcribe.audio.levels import (
     list_devices,
     meter_fraction,
 )
+from transcribe.gui import theme
+from transcribe.gui.widgets import heading
 from transcribe.i18n import N_, _
 
 GREEN, YELLOW, RED = QColor("#2ca02c"), QColor("#e6b800"), QColor("#d62728")
@@ -59,7 +61,7 @@ class LevelMeter(QWidget):
         """Room for the widest label - translations ("keine Daten") can be longer."""
         metrics = QFontMetrics(self._label_font())
         texts = [_(t) for t in STATUS_TEXT.values() if t] + ["-60 dB"]
-        return max(self.LABEL_W, max(metrics.horizontalAdvance(t) for t in texts) + 8)
+        return max(self.LABEL_W, max(metrics.horizontalAdvance(t) for t in texts) + 12)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         return QSize(136 + self.label_width(), 16)
@@ -92,27 +94,31 @@ class LevelMeter(QWidget):
         p = QPainter(self)
         full = QRectF(self.rect())
         label_w = self.label_width()
-        r = full.adjusted(0.5, 0.5, -0.5 - label_w, -0.5)
-        p.setPen(self.palette().mid().color())
-        p.setBrush(self.palette().base())
-        p.drawRect(r)
-        w = r.width() - 2
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        height = min(8.0, full.height())  # a slim rounded bar
+        r = QRectF(full.left(), full.center().y() - height / 2, full.width() - label_w, height)
+        bar = QPainterPath()
+        bar.addRoundedRect(r, height / 2, height / 2)
+        p.fillPath(bar, self.palette().mid())
+        p.setClipPath(bar)
+        w = r.width()
         fill = meter_fraction(self.rms_db) * w
         # zones: green up to -12 dBFS, yellow to -3, red above
         for start_db, end_db, color in ((FLOOR_DB, -12, GREEN), (-12, -3, YELLOW), (-3, 0, RED)):
             x0, x1 = meter_fraction(start_db) * w, meter_fraction(end_db) * w
             if fill > x0:
-                p.fillRect(QRectF(r.left() + 1 + x0, r.top() + 1, min(fill, x1) - x0,
-                                  r.height() - 2), color)
+                p.fillRect(QRectF(r.left() + x0, r.top(), min(fill, x1) - x0, r.height()),
+                           color)
         if self.peak_db > FLOOR_DB:
-            x = r.left() + 1 + meter_fraction(self.peak_db) * w
-            p.fillRect(QRectF(x - 1, r.top() + 1, 2, r.height() - 2),
+            x = r.left() + meter_fraction(self.peak_db) * w
+            p.fillRect(QRectF(x - 1, r.top(), 2, r.height()),
                        RED if self.peak_db > -3 else self.palette().text().color())
+        p.setClipping(False)
         text = STATUS_TEXT.get(self.status, "")
         label = _(text) if text else f"{self.rms_db:.0f} dB"
-        p.setPen(self.palette().text().color())
+        p.setPen(self.palette().placeholderText().color())
         p.setFont(self._label_font())
-        p.drawText(QRectF(r.right() + 4, full.top(), label_w - 4, full.height()),
+        p.drawText(QRectF(r.right() + 8, full.top(), label_w - 8, full.height()),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
 
 
@@ -134,7 +140,7 @@ class DeviceCheckDialog(QDialog):
         row = 0
         for kind, title in (("input", _("Microphones / inputs")),
                             ("output", _("System audio (what the computer plays)"))):
-            grid.addWidget(QLabel(f"<b>{title}</b>"), row, 0, 1, 3)
+            grid.addWidget(heading(title), row, 0, 1, 3)
             row += 1
             for e in (e for e in entries if e.kind == kind):
                 name = _("{device} (default)").format(device=e.name) if e.is_default else e.name
@@ -147,7 +153,8 @@ class DeviceCheckDialog(QDialog):
                 grid.addWidget(use, row, 2)
                 row += 1
         for err in errors:
-            grid.addWidget(QLabel(f"<span style='color:#d62728'>{err}</span>"), row, 0, 1, 3)
+            grid.addWidget(QLabel(
+                f"<span style='color:{theme.colors().danger}'>{err}</span>"), row, 0, 1, 3)
             row += 1
         grid.setColumnStretch(1, 1)
         grid.setRowStretch(row, 1)  # rows stay at the top instead of spreading out

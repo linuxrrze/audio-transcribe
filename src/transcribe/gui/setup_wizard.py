@@ -35,6 +35,7 @@ from transcribe.core import models
 from transcribe.core import setup as core_setup
 from transcribe.core.config import Config, required_models
 from transcribe.core.setup import Hardware, Profile, format_size, hardware_text
+from transcribe.gui import theme
 from transcribe.gui.bridge import Job
 from transcribe.i18n import LANGUAGES, _
 
@@ -82,6 +83,7 @@ class SetupWizard(QDialog):
         self.cancel_btn.clicked.connect(self.cancel_download)
         self.next_btn = QPushButton(_("Next"))
         self.next_btn.setDefault(True)
+        theme.set_role(self.next_btn, "primary")
         self.next_btn.clicked.connect(self._next)
         row = QHBoxLayout()
         row.addWidget(self.later_btn)

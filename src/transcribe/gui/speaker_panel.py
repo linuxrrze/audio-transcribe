@@ -6,8 +6,8 @@ a stored session on disk).
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
@@ -20,14 +20,24 @@ from PySide6.QtWidgets import (
 )
 
 from transcribe.gui.colors import speaker_color
+from transcribe.gui.widgets import heading
 from transcribe.i18n import _, display_label
 from transcribe.storage.transcript_model import Speaker
 
 
 def _swatch(color: str) -> QIcon:
-    pix = QPixmap(12, 12)
-    pix.fill(QColor(color))
-    return QIcon(pix)
+    """A round dot."""
+    pix = QPixmap(36, 36)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color))
+    p.drawEllipse(3, 3, 30, 30)
+    p.end()
+    icon = QIcon(pix)
+    icon.addPixmap(pix, QIcon.Mode.Selected)  # not tinted in the selected row
+    return icon
 
 
 class SpeakerPanel(QWidget):
@@ -40,6 +50,7 @@ class SpeakerPanel(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.list = QListWidget()
+        self.list.setIconSize(QSize(12, 12))
         # a long name suggestion is cut with "…" (full text in the tooltip) instead of
         # making the narrow list scroll sideways
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -55,6 +66,7 @@ class SpeakerPanel(QWidget):
         self.note.setWordWrap(True)
         self.note.setVisible(False)
         self.note.linkActivated.connect(self.link_activated)
+        self._speakers: dict[str, Speaker] = {}
         self._actions = {"rename": True, "merge": True, "suggestions": True}
         self.rename_btn.clicked.connect(lambda: self._emit(self.rename_requested))
         self.merge_btn.clicked.connect(self._ask_merge)
@@ -72,13 +84,13 @@ class SpeakerPanel(QWidget):
         suggest.addWidget(self.accept_btn)
         suggest.addWidget(self.decline_btn)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(f"<b>{_('Speakers')}</b>"))
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(heading(_("Speakers")))
         layout.addWidget(self.list, 1)
         layout.addWidget(self.hint)
         layout.addLayout(suggest)
         layout.addLayout(buttons)
         layout.addWidget(self.note)
-        self._speakers: dict[str, Speaker] = {}
         self._update_buttons()
 
     def set_speakers(self, speakers: dict[str, Speaker]) -> None:
@@ -97,6 +109,11 @@ class SpeakerPanel(QWidget):
             if sid == current:
                 self.list.setCurrentItem(item)
         self._update_buttons()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and getattr(self, "_speakers", None):
+            self.set_speakers(self._speakers)  # colours for light/dark
 
     def set_actions(self, rename: bool = True, merge: bool = True,
                     suggestions: bool = True) -> None:

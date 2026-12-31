@@ -23,9 +23,13 @@ class MainWindow(QMainWindow):
         self.live = live_tab or LiveTab(config)
         self.sessions = SessionsTab(config)
         self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
         self.tabs.addTab(self.live, _("Live"))
         self.tabs.addTab(self.sessions, _("Sessions"))
         self.setCentralWidget(self.tabs)
+        # the Live tab shows its status itself
+        self.tabs.currentChanged.connect(self._show_status_bar)
+        self._show_status_bar()
         self.live.session_finished.connect(self.sessions.reload)
         self.live.open_session_requested.connect(self._show_session)
         self.live.status_message.connect(self.statusBar().showMessage)
@@ -44,6 +48,9 @@ class MainWindow(QMainWindow):
                 "Local transcription with speaker identification. Audio and voiceprints "
                 "never leave this computer.")))
         self.menuBar().addMenu(_("&Help")).addAction(about)
+
+    def _show_status_bar(self, *_args) -> None:
+        self.statusBar().setVisible(self.tabs.currentWidget() is not self.live)
 
     def _show_session(self, session_dir) -> None:
         self.sessions.reload(session_dir)

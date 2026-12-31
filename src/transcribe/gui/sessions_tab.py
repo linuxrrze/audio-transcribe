@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QPainter, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -18,6 +19,9 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
@@ -31,12 +35,49 @@ from transcribe.gui.dialogs import NameSpeakerDialog
 from transcribe.gui.live_tab import STAGES
 from transcribe.gui.speaker_panel import SpeakerPanel
 from transcribe.gui.transcript_view import TranscriptView
+from transcribe.gui.widgets import heading, inset
 from transcribe.i18n import _, ngettext
 from transcribe.storage.transcript_model import Transcript
 
 
 class _Progress(QObject):
     changed = Signal(str)
+
+
+class _SessionDelegate(QStyledItemDelegate):
+    """Two lines: the title, below it date, length and speakers, smaller and grey."""
+
+    MARGIN = 8
+
+    def _small(self, font: QFont) -> QFont:
+        small = QFont(font)
+        small.setPointSizeF(max(7.0, font.pointSizeF() * 0.88))
+        return small
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt API
+        lines = (QFontMetrics(option.font).height()
+                 + QFontMetrics(self._small(option.font)).height())
+        return QSize(120, lines + 2 * self.MARGIN + 2)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        title, _sep, details = str(index.data()).partition("\n")
+        opt.text = ""  # the style draws the background only
+        style = opt.widget.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        box = option.rect.adjusted(self.MARGIN, self.MARGIN, -self.MARGIN, -self.MARGIN)
+        painter.save()
+        for text, font, role in ((title, option.font, QPalette.ColorRole.Text),
+                                 (details, self._small(option.font),
+                                  QPalette.ColorRole.PlaceholderText)):
+            metrics = QFontMetrics(font)
+            painter.setFont(font)
+            painter.setPen(option.palette.color(role))
+            painter.drawText(box, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+                             metrics.elidedText(text, Qt.TextElideMode.ElideRight, box.width()))
+            box.setTop(box.top() + metrics.height() + 2)
+        painter.restore()
 
 
 class SessionsTab(QWidget):
@@ -48,6 +89,8 @@ class SessionsTab(QWidget):
         self.current: Path | None = None
         self.transcript: Transcript | None = None
         self.list = QListWidget()
+        self.list.setItemDelegate(_SessionDelegate(self.list))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.currentItemChanged.connect(self._selected)
         refresh = QPushButton(_("Refresh"))
         refresh.clicked.connect(self.reload)
@@ -76,7 +119,7 @@ class SessionsTab(QWidget):
         self.format.setCurrentText("txt")
         export = QPushButton(_("Export…"))
         export.clicked.connect(self._export)
-        self.refine_speakers = QSpinBox()
+        self.refine_speakers = inset(QSpinBox())
         self.refine_speakers.setRange(0, 20)
         self.refine_speakers.setSpecialValueText(_("auto"))
         self.refine_btn = QPushButton(_("Refine"))
@@ -85,7 +128,7 @@ class SessionsTab(QWidget):
         self.refine_btn.clicked.connect(self._refine)
 
         left = QVBoxLayout()
-        left.addWidget(QLabel(f"<b>{_('Sessions')}</b>"))
+        left.addWidget(heading(_("Sessions")))
         left.addWidget(self.list, 1)
         left.addWidget(refresh)
         left_w = QWidget()
@@ -119,7 +162,12 @@ class SessionsTab(QWidget):
         # all three grow and shrink with the window, the transcript most
         for index, stretch in enumerate((1, 3, 1)):
             splitter.setStretchFactor(index, stretch)
+        for part in (left, center):
+            part.setContentsMargins(0, 0, 0, 0)
+        splitter.setHandleWidth(10)
+        splitter.setSizes([270, 600, 230])  # date, length and speakers fit in the list
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 4)
         layout.addWidget(splitter)
         self.reload()
 
@@ -135,6 +183,7 @@ class SessionsTab(QWidget):
             item = QListWidgetItem(f"{info.title}{flags}\n{info.created:%Y-%m-%d %H:%M}  "
                                    f"{fmt_clock(info.duration_s)}  {n_speakers}")
             item.setData(Qt.ItemDataRole.UserRole, str(info.path))
+            item.setToolTip(item.text())  # the list may cut it
             self.list.addItem(item)
             if keep and info.path == keep:
                 self.list.setCurrentItem(item)

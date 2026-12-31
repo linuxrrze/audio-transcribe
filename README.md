@@ -242,6 +242,8 @@ uv run tx gui
 ```
 ![Sessions tab](docs/screenshots/sessions.png)
 
+The app follows the light or dark setting of the system.
+
 - **Live:** pick microphone, system audio (a device, or one app) or both; partial text
   appears dimmed, finished lines get coloured speaker labels. Naming a speaker while
   recording applies at once; the voice is learned (with the consent checkbox ticked) when

@@ -88,13 +88,13 @@ def test_transcript_view_updates(app):
     view.set_speaker(Speaker("S2", "Obi-Wan"))
     view._render()
     text = view.toPlainText()
-    assert "hello there" in text and "Obi-Wan: general kenobi" in text
+    assert "hello there" in text and "general kenobi" in text
     assert "still talking" in text
     view.relabel_segment("b", "S1")
     view.remove_segment("a")
     view._render()
     assert "hello there" not in view.toPlainText()
-    assert "Speaker 1: general kenobi" in view.toPlainText()
+    assert "general kenobi" in view.toPlainText()
     seeks = []
     view.seek_requested.connect(seeks.append)
     view._on_anchor(QUrl("seek:2.000"))
@@ -163,7 +163,8 @@ def test_live_tab_start_stop(app, config, tmp_path):
     assert pump(app, lambda: load(finished[0]).speakers["S2"].label == "Fiona")
     assert load(finished[0]).speakers["S2"].confirmed
     tab.view._render()
-    assert "Fiona: fine thanks and you" in tab.view.toPlainText()
+    text = tab.view.toPlainText()
+    assert text.index("Fiona") < text.index("fine thanks and you")
 
 
 def make_session(root, name="2026-01-02_100000_demo"):
@@ -583,3 +584,59 @@ def test_setup_wizard_cancel_and_keep_current(app, config, tmp_path, monkeypatch
     assert pump(app, lambda: not w.downloading)
     assert "cancelled" in w.status.text() and w.next_btn.text() == "Retry"
     w.reject()  # "Later"
+
+
+def _contrast(a, b):
+    from PySide6.QtGui import QColor
+
+    def luminance(color):
+        c = QColor(color)
+        lin = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+               for x in (c.redF(), c.greenF(), c.blueF())]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_theme_is_readable_and_follows_light_and_dark(app, config, dark):
+    from transcribe.gui import colors, theme
+    from transcribe.gui.main_window import MainWindow
+
+    style, palette = app.style().objectName(), app.palette()
+    try:
+        window = MainWindow(config)
+        window.sessions.panel.set_speakers({"S1": Speaker("S1", "Anna")})
+        window.sessions.view.set_transcript(Transcript(
+            [Segment(0, 1, [Word(" hi", 0, 1)], "S1", id="a")], {"S1": Speaker("S1", "Anna")}))
+        window.show()
+        theme._restyle(app, dark)
+        app.processEvents()
+        window.sessions.view._render_if_dirty()
+        c = theme.colors()
+        assert theme.is_dark() == dark and c is (theme.DARK if dark else theme.LIGHT)
+        # an open transcript changes its colours, too
+        assert (colors.DARK if dark else colors.LIGHT)[0] in window.sessions.view.toHtml()
+        for text in (c.text, c.muted, *(colors.DARK if dark else colors.LIGHT)):
+            assert _contrast(text, c.surface) >= 4.5, text
+            assert _contrast(text, c.selection) >= 3, text  # selected or playing row
+        for button in (c.accent, c.accent_hover, c.danger, c.danger_hover):
+            assert _contrast(c.on_accent, button) >= 4.5, button
+        assert not window.grab().isNull()
+    finally:
+        app.setStyleSheet("")
+        app.setPalette(palette)
+        app.setStyle(style)
+
+
+def test_live_tab_shows_only_the_rows_of_the_source(app, config):
+    from transcribe.gui.live_tab import LiveTab
+
+    tab = LiveTab(config, preview=False)
+    seen = {}
+    for kind in ("mic", "system", "both"):
+        tab.source.setCurrentIndex(tab.source.findData(kind))
+        seen[kind] = [not w.isHidden() for w in (tab.input, tab.output, tab.mix)]
+    assert seen == {"mic": [True, False, False], "system": [False, True, False],
+                    "both": [True, True, True]}

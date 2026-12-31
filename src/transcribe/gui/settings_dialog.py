@@ -28,7 +28,8 @@ from PySide6.QtWidgets import (
 
 from transcribe.core.config import Config, config_dir
 from transcribe.core.vocabulary import MAX_HOTWORD_CHARS, Vocabulary
-from transcribe.gui.widgets import compact_combo, path_text
+from transcribe.gui import theme
+from transcribe.gui.widgets import compact_combo, inset, path_text
 from transcribe.i18n import LANGUAGES, _
 
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
@@ -62,6 +63,7 @@ class VocabularyDialog(QDialog):
         clear_btn.clicked.connect(self.editor.clear)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
+        theme.set_role(buttons.button(QDialogButtonBox.StandardButton.Ok), "primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         row = QHBoxLayout()
@@ -127,7 +129,7 @@ class _DecimalSpinBox(QDoubleSpinBox):
 
 def _spin(value: float, lo: float, hi: float, step: float, decimals: int = 2,
           suffix: str = "") -> QDoubleSpinBox:
-    box = _DecimalSpinBox()
+    box = inset(_DecimalSpinBox())
     box.setRange(lo, hi)
     box.setSingleStep(step)
     box.setDecimals(decimals)
@@ -137,7 +139,7 @@ def _spin(value: float, lo: float, hi: float, step: float, decimals: int = 2,
 
 
 def _int_spin(value: int, lo: int, hi: int, special: str = "") -> QSpinBox:
-    box = QSpinBox()
+    box = inset(QSpinBox())
     box.setRange(lo, hi)
     if special:
         box.setSpecialValueText(special)
@@ -172,9 +174,10 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._general_tab(), _("General"))
         self.tabs = tabs
         where = path_text(_("Saved in {path}").format(path=config_dir() / "config.toml"))
-        where.setStyleSheet("QLineEdit { background: transparent; color: #888; }")
+        where.setStyleSheet("color: palette(placeholder-text);")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
                                    | QDialogButtonBox.StandardButton.Cancel)
+        theme.set_role(buttons.button(QDialogButtonBox.StandardButton.Save), "primary")
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from transcribe.gui import theme
 from transcribe.i18n import _, display_label
 
 
@@ -44,6 +45,7 @@ class NameSpeakerDialog(QDialog):
         info.setStyleSheet("color: palette(placeholder-text);")
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                         | QDialogButtonBox.StandardButton.Cancel)
+        theme.set_role(self.buttons.button(QDialogButtonBox.StandardButton.Ok), "primary")
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         who = _("Who is {speaker}?").format(speaker=display_label(current))

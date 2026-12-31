@@ -31,10 +31,12 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 1
     from transcribe.core.config import Config
+    from transcribe.gui import theme
     from transcribe.gui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([sys.argv[0], *argv])
     app.setApplicationName("Transcribe")
+    theme.apply(app)
     install_qt_translations(app)
     config = Config.load()
     window = MainWindow(config)

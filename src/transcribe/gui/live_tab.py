@@ -10,10 +10,12 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QVBoxLayout,
@@ -35,12 +37,13 @@ from transcribe.core.events import (
     SpeakerIdentified,
     StatusChanged,
 )
+from transcribe.gui import theme
 from transcribe.gui.bridge import EventBridge, run_job
 from transcribe.gui.dialogs import NameSpeakerDialog
 from transcribe.gui.level_meter import DeviceCheckDialog, LevelMeter
 from transcribe.gui.speaker_panel import SpeakerPanel
 from transcribe.gui.transcript_view import TranscriptView
-from transcribe.gui.widgets import compact_combo, fit_popup
+from transcribe.gui.widgets import compact_combo, fit_popup, inset
 from transcribe.i18n import N_, _
 from transcribe.storage import session_store
 from transcribe.storage.transcript_model import Speaker
@@ -103,7 +106,7 @@ class LiveTab(QWidget):
         self.output = _PopupCombo()
         self.output.about_to_show.connect(self._refresh_apps)
         self.mix = QCheckBox(_("Mix into one stream (cheaper)"))
-        self.speakers = QSpinBox()
+        self.speakers = inset(QSpinBox())
         self.speakers.setRange(0, 20)
         self.speakers.setSpecialValueText(_("auto"))
         self.start_btn = QPushButton(_("Start"))
@@ -121,7 +124,11 @@ class LiveTab(QWidget):
             combo.currentIndexChanged.connect(self._restart_preview)
 
         self.status = QLabel(_("Ready"))
+        self.status.setWordWrap(True)  # a long folder name must not widen the window
+        theme.set_role(self.status, "muted")
         self.view = TranscriptView()
+        self.view.setPlaceholderText(_("Press Start: the transcript appears here while "
+                                       "people speak."))
         self.panel = SpeakerPanel()
         self.panel.rename_requested.connect(self._rename)
         self.panel.accept_requested.connect(self._accept)
@@ -131,34 +138,47 @@ class LiveTab(QWidget):
 
         def with_meter(combo: QComboBox, meter: LevelMeter) -> QHBoxLayout:
             row = QHBoxLayout()
+            row.setSpacing(12)
             row.addWidget(combo, 3)
             row.addWidget(meter, 1)
             return row
 
-        form = QFormLayout()
+        form = self.form = QFormLayout()
+        form.setVerticalSpacing(8)
         form.addRow(_("Source:"), self.source)
-        form.addRow(_("Microphone:"), with_meter(self.input, self.mic_meter))
-        form.addRow(_("System audio:"), with_meter(self.output, self.sys_meter))
+        self._mic_row = with_meter(self.input, self.mic_meter)
+        self._sys_row = with_meter(self.output, self.sys_meter)
+        form.addRow(_("Microphone:"), self._mic_row)
+        form.addRow(_("System audio:"), self._sys_row)
         form.addRow("", self.mix)
+        self.speakers.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.speakers.setMinimumWidth(130)
         form.addRow(_("Speakers:"), self.speakers)
         # the buttons below the form, not beside it: side by side they set the window's
         # minimum width
         buttons = QHBoxLayout()
         buttons.addWidget(self.start_btn)
         buttons.addWidget(self.check_btn)
-        buttons.addStretch(1)
-        controls = QVBoxLayout()
+        buttons.addSpacing(8)
+        buttons.addWidget(self.status, 1)
+        card = QFrame()
+        theme.set_role(card, "card")
+        controls = QVBoxLayout(card)
+        controls.setContentsMargins(14, 12, 14, 12)
+        controls.setSpacing(12)
         controls.addLayout(form)
         controls.addLayout(buttons)
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(10)
         splitter.addWidget(self.view)
         splitter.addWidget(self.panel)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
         layout = QVBoxLayout(self)
-        layout.addLayout(controls)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
+        layout.addWidget(card)
         layout.addWidget(splitter, 1)
-        layout.addWidget(self.status)
         self._update_controls()
 
     # --- devices -----------------------------------------------------------------------
@@ -270,6 +290,11 @@ class LiveTab(QWidget):
         self.output.setEnabled(not running and kind in ("system", "both"))
         self.mix.setEnabled(not running and kind == "both")
         self.check_btn.setEnabled(not running)
+        # only the rows that matter for this source
+        self.form.setRowVisible(self._mic_row, kind in ("mic", "both"))
+        self.form.setRowVisible(self._sys_row, kind in ("system", "both"))
+        self.form.setRowVisible(self.mix, kind == "both")
+        theme.set_role(self.start_btn, "stop" if running else "primary")
         self.mic_meter.setEnabled(kind in ("mic", "both"))
         self.sys_meter.setEnabled(kind in ("system", "both"))
 
