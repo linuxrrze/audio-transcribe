@@ -53,8 +53,8 @@ jobs:
   deb:
     uses: ./.github/workflows/deb.yml
 
-  # https://github.com/linuxrrze/deb-repos looks for new releases every 3 hours and adds
-  # their .deb to the signed apt repository; nothing is signed for apt here.
+  # https://github.com/linuxrrze/deb-repos, started by the last step, adds the .deb to
+  # the signed apt repository; nothing is signed for apt here.
   publish:
     needs: [bundle, deb]
     if: startsWith(github.ref, 'refs/tags/v')
@@ -70,3 +70,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --generate-notes
+      # Not an error: deb-repos also looks for new releases itself, every 3 hours
+      - name: Update the APT repository
+        env:
+          # Only for deb-repos, with "Actions: read and write"
+          GH_TOKEN: ${{ secrets.DEB_REPOS_TOKEN }}
+        run: |
+          gh workflow run update.yml --repo linuxrrze/deb-repos --ref main ||
+            echo "::warning::deb-repos was not started (DEB_REPOS_TOKEN missing or expired?), it finds the release within about 3 hours"

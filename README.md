@@ -451,11 +451,13 @@ on Debian 13, Ubuntu 24.04 and Ubuntu 26.04. A version tag `vX.Y.Z` (it must mat
 release.
 
 The apt repository is built by [linuxrrze/deb-repos](https://github.com/linuxrrze/deb-repos):
-every 3 hours it looks for new releases (not drafts or prereleases), checks the .deb against
+it looks for new releases (not drafts or prereleases), checks the .deb against
 GitHub's SHA-256 and publishes a signed index of the last 5 versions on GitHub Pages; apt
-downloads the .deb itself from the release here. To publish a release sooner, run its
-"Update repositories" workflow by hand. The signing key is kept there, so this repository
-needs no apt secrets.
+downloads the .deb itself from the release here. The release
+workflow starts it with the secret `DEB_REPOS_TOKEN`, a fine-grained token for
+`linuxrrze/deb-repos` with only the permission "Actions: read and write". Without it, or once
+it has expired, the release only gets a warning, and deb-repos finds it within about 3 hours.
+The signing key is kept there.
 
 ## Development
 ```sh
