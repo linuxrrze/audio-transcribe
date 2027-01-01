@@ -1,0 +1,135 @@
+//! Reading audio and video files, and storing recordings as FLAC.
+
+use std::fs::File;
+use std::path::Path;
+
+use anyhow::{anyhow, bail, Context, Result};
+use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
+use rubato::{Fft, FixedSync, Resampler};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
+use crate::SAMPLE_RATE;
+
+/// A file's first audio track as 16 kHz mono.
+pub fn load(path: &Path) -> Result<Vec<f32>> {
+    let name = path.display();
+    let file = File::open(path).with_context(|| format!("{name}"))?;
+    let mut hint = Hint::new();
+    if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(extension);
+    }
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| anyhow!("Cannot read audio from {name}: {e}"))?;
+    let track = format.default_track(TrackType::Audio).ok_or_else(|| anyhow!("{name} contains no audio"))?;
+    let track_id = track.id;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!("{name}: unknown audio format"))?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| anyhow!("Cannot read audio from {name}: {e}"))?;
+    let (mut mono, mut rate, mut frame): (Vec<f32>, u32, Vec<f32>) = (Vec::new(), 0, Vec::new());
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            // A file that was cut off: keep what there is
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => bail!("Cannot read audio from {name}: {e}"),
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(buffer) => {
+                let (channels, new_rate) = (buffer.spec().channels().count().max(1), buffer.spec().rate());
+                if rate != 0 && rate != new_rate {
+                    bail!("{name}: the sample rate changes within the file");
+                }
+                rate = new_rate;
+                buffer.copy_to_vec_interleaved(&mut frame);
+                mono.extend(frame.chunks_exact(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
+            }
+            Err(Error::DecodeError(_)) => {} // one damaged packet
+            Err(e) => bail!("Cannot read audio from {name}: {e}"),
+        }
+    }
+    if mono.is_empty() {
+        bail!("{name} contains no audio");
+    }
+    resample(mono, rate as usize)
+}
+
+fn resample(audio: Vec<f32>, rate: usize) -> Result<Vec<f32>> {
+    if rate == SAMPLE_RATE {
+        return Ok(audio);
+    }
+    let frames = audio.len();
+    let mut resampler = Fft::<f32>::new(rate, SAMPLE_RATE, 4096, 1, FixedSync::Both)?;
+    let channels = [audio];
+    let input = SequentialSliceOfVecs::new(&channels, 1, frames)?;
+    Ok(resampler.process_all(&input, frames, None)?.take_data())
+}
+
+/// Stores 16 kHz mono audio as 16-bit FLAC.
+pub fn save_flac(path: &Path, audio: &[f32]) -> Result<()> {
+    use flacenc::component::BitRepr;
+    use flacenc::error::Verify;
+
+    let samples: Vec<i32> = audio.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i32).collect();
+    let config = flacenc::config::Encoder::default().into_verified().map_err(|(_, e)| anyhow!("FLAC: {e}"))?;
+    let source = flacenc::source::MemSource::from_samples(&samples, 1, 16, SAMPLE_RATE);
+    let mut stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size).map_err(|e| anyhow!("FLAC: {e:?}"))?;
+    // flacenc counts the shorter last block as the smallest one, which the format does not:
+    // readers then take the file for one with variable blocks
+    stream.stream_info_mut().set_block_sizes(config.block_size, config.block_size).map_err(|e| anyhow!("FLAC: {e:?}"))?;
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    stream.write(&mut sink).map_err(|e| anyhow!("FLAC: {e:?}"))?;
+    std::fs::write(path, sink.as_slice())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(rate: usize, seconds: usize) -> Vec<f32> {
+        (0..rate * seconds).map(|i| 0.3 * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin()).collect()
+    }
+
+    #[test]
+    fn flac_is_stored_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.flac");
+        let audio = tone(SAMPLE_RATE, 2);
+        save_flac(&path, &audio).unwrap();
+        let back = load(&path).unwrap();
+        assert_eq!(back.len(), audio.len());
+        assert!(back.iter().zip(&audio).all(|(a, b)| (a - b).abs() < 1e-3));
+    }
+
+    #[test]
+    fn other_sample_rates_keep_length_and_level() {
+        let out = resample(tone(44_100, 3), 44_100).unwrap();
+        assert!(out.len().abs_diff(3 * SAMPLE_RATE) <= 2, "{}", out.len());
+        let middle = &out[SAMPLE_RATE..2 * SAMPLE_RATE];
+        let rms = (middle.iter().map(|s| s * s).sum::<f32>() / middle.len() as f32).sqrt();
+        assert!((rms - 0.3 / 2f32.sqrt()).abs() < 1e-3, "{rms}");
+        // nothing is shifted in time
+        let expected = tone(SAMPLE_RATE, 3);
+        assert!(middle.iter().zip(&expected[SAMPLE_RATE..]).all(|(a, b)| (a - b).abs() < 0.01));
+    }
+
+    #[test]
+    fn what_is_not_audio_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.mp3");
+        std::fs::write(&path, "not audio").unwrap();
+        assert!(load(&path).unwrap_err().to_string().contains("notes.mp3"));
+    }
+}

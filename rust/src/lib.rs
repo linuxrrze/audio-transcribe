@@ -1,0 +1,47 @@
+//! Local transcription with speaker identification: the Rust port of the Python app in
+//! `../src/transcribe`. Both use the same configuration, model folder and session format.
+
+pub mod align;
+pub mod asr;
+pub mod audio;
+pub mod bandwidth;
+pub mod cluster;
+pub mod config;
+pub mod diarize;
+pub mod export;
+#[cfg(feature = "gui")]
+pub mod gui;
+pub mod model;
+pub mod pipeline;
+pub mod resegment;
+pub mod store;
+pub mod vad;
+pub mod vocabulary;
+
+/// All processing is on 16 kHz mono.
+pub const SAMPLE_RATE: usize = 16_000;
+
+/// The samples between two times, as far as there are any.
+pub fn slice(audio: &[f32], t0: f64, t1: f64) -> &[f32] {
+    let at = |t: f64| ((t.max(0.0) * SAMPLE_RATE as f64) as usize).min(audio.len());
+    &audio[at(t0)..at(t1).max(at(t0))]
+}
+
+/// The entry with the largest value, the first one of several (as Python's `max`).
+pub(crate) fn first_max<K: Clone>(entries: &[(K, f64)]) -> Option<K> {
+    let mut best: Option<&(K, f64)> = None;
+    for entry in entries {
+        if best.is_none_or(|b| entry.1 > b.1) {
+            best = Some(entry);
+        }
+    }
+    best.map(|b| b.0.clone())
+}
+
+/// Adds to the entry of `key`; entries keep the order in which they first came up.
+pub(crate) fn add<K: PartialEq>(entries: &mut Vec<(K, f64)>, key: K, value: f64) {
+    match entries.iter_mut().find(|e| e.0 == key) {
+        Some(entry) => entry.1 += value,
+        None => entries.push((key, value)),
+    }
+}

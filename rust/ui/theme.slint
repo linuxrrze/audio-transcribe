@@ -1,0 +1,82 @@
+// The colours of the Python app's window (../../src/transcribe/gui/theme.py, colors.py).
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> window: dark ? #171b1d : #f3f5f6;
+    out property <color> surface: dark ? #1f2527 : #ffffff;
+    out property <color> hover: dark ? #2a3235 : #e9edee;
+    out property <color> border: dark ? #364044 : #d5dcde;
+    out property <color> text: dark ? #e4eaeb : #1b2326;
+    out property <color> muted: dark ? #9aa7ab : #5b686d;
+    out property <color> accent: dark ? #3cb8ab : #0f766e;
+    out property <color> accent-hover: dark ? #5fcabf : #0c5f59;
+    out property <color> on-accent: dark ? #0c1f1d : #ffffff;
+    out property <color> selection: dark ? #1f4a46 : #d5ebe8;
+    out property <color> danger: dark ? #ef6f68 : #c0302b;
+
+    property <[color]> voices: dark
+        ? [#74aef5, #f58b80, #74cb87, #c1a0ee, #f0a65c, #58c5d8, #f08cc4, #cfa392, #cbc95c, #a5b0b4]
+        : [#1d63b8, #c0362c, #22783a, #7d4bb3, #a65300, #0b7285, #b4307f, #7a4a3a, #6b6a00, #5c666b];
+    // The colour of speaker 1, 2, ...; 0: nobody in particular
+    pure public function voice(speaker: int) -> color {
+        speaker > 0 ? voices[mod(speaker - 1, 10)] : voices[9]
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.surface;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 36px;
+    min-width: label.preferred-width + 32px;
+    border-radius: 7px;
+    border-width: scope.has-focus ? 2px : root.primary ? 0px : 1px;
+    border-color: scope.has-focus ? Theme.text : Theme.border;
+    background: root.primary
+        ? (touch.has-hover && root.enabled ? Theme.accent-hover : Theme.accent)
+        : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
+    opacity: root.enabled ? 1 : 0.45;
+    forward-focus: scope;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    label := Text {
+        text: root.text;
+        color: root.primary ? Theme.on-accent : Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}

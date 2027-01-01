@@ -1,0 +1,46 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: de\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Transcribe"
+msgstr "Transcribe"
+
+msgid "Transcribe file…"
+msgstr "Datei transkribieren…"
+
+msgid "No sessions yet"
+msgstr "Noch keine Sitzungen"
+
+msgid "Close"
+msgstr "Schließen"
+
+msgid "Cancelling…"
+msgstr "Wird abgebrochen…"
+
+msgid "Loading models…"
+msgstr "Modelle werden geladen…"
+
+msgid "Finding speakers…"
+msgstr "Sprecher werden gesucht…"
+
+msgid "Detecting languages…"
+msgstr "Sprachen werden erkannt…"
+
+msgid "Transcribing…"
+msgstr "Wird transkribiert…"
+
+msgid "Assigning speakers…"
+msgstr "Sprecher werden zugeordnet…"
+
+msgid "Cancel"
+msgstr "Abbrechen"
+
+msgid "Choose a session, or transcribe a file."
+msgstr "Wählen Sie eine Sitzung oder transkribieren Sie eine Datei."
+
+msgid "{n} speaker"
+msgid_plural "{n} speakers"
+msgstr[0] "{n} Sprecher"
+msgstr[1] "{n} Sprecher"

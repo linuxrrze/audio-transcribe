@@ -1,0 +1,62 @@
+[package]
+name = "transcribe"
+version = "0.2.0"
+edition = "2021"
+description = "Local transcription with speaker identification"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "tx"
+path = "src/main.rs"
+
+[features]
+default = []
+# The desktop app, `tx gui`
+gui = ["dep:slint", "dep:slint-build", "dep:rfd"]
+# whisper.cpp on the GPU
+vulkan = ["whisper-rs/vulkan"]
+metal = ["whisper-rs/metal"]
+cuda = ["whisper-rs/cuda"]
+
+[dependencies]
+sherpa-onnx = "2.0"
+whisper-rs = "0.16"
+symphonia = { version = "0.6", features = ["all"] }
+rubato = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "1"
+dirs = "6"
+anyhow = "1"
+regex = "1"
+realfft = "3"
+clap = { version = "4", features = ["derive"] }
+kodama = "0.3"
+flacenc = "0.5"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+slint = { version = "1.19", optional = true, default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "raw-window-handle-06",
+] }
+rfd = { version = "0.18", optional = true }
+
+[build-dependencies]
+slint-build = { version = "1.19", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+png = "0.18"
+
+[[example]]
+name = "shots"
+required-features = ["gui"]
+
+# The native speech code is hopelessly slow without optimisation
+[profile.dev.package."*"]
+opt-level = 2

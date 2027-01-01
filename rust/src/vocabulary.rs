@@ -1,0 +1,94 @@
+//! Custom vocabulary: hint words for Whisper's prompt, and corrections (`wrong -> right`)
+//! of what it still gets wrong. Corrections apply to whole words and may span several.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::model::Word;
+
+/// Hint words compete with the previous text for Whisper's 223 tokens of prompt.
+const MAX_HINT_CHARS: usize = 600;
+
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w[\w'-]*").unwrap());
+static TRAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\w']*$").unwrap());
+
+fn normal(text: &str) -> String {
+    TOKEN.find_iter(text).map(|m| m.as_str().to_lowercase()).collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Vocabulary {
+    pub terms: Vec<String>,
+    pub corrections: BTreeMap<String, String>,
+}
+
+impl Vocabulary {
+    /// The terms and the targets of the corrections, as far as they fit.
+    pub fn hints(&self) -> Option<String> {
+        let (mut out, mut size): (Vec<&str>, usize) = (Vec::new(), 0);
+        for term in self.terms.iter().chain(self.corrections.values()) {
+            if out.contains(&term.as_str()) {
+                continue;
+            }
+            size += term.chars().count() + 2;
+            if size > MAX_HINT_CHARS {
+                break;
+            }
+            out.push(term);
+        }
+        (!out.is_empty()).then(|| out.join(", "))
+    }
+
+    /// Applies the corrections; matching words become one word with their time span.
+    pub fn correct(&self, words: Vec<Word>) -> Vec<Word> {
+        let mut rules: Vec<(Vec<String>, &str)> = self
+            .corrections
+            .iter()
+            .map(|(wrong, right)| (normal(wrong).split_whitespace().map(String::from).collect(), right.as_str()))
+            .filter(|(pattern, _): &(Vec<String>, _)| !pattern.is_empty())
+            .collect();
+        if rules.is_empty() {
+            return words;
+        }
+        rules.sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.len()));
+        let tokens: Vec<String> = words.iter().map(|w| normal(&w.text)).collect();
+        let (mut out, mut i) = (Vec::with_capacity(words.len()), 0);
+        while i < words.len() {
+            let Some((pattern, right)) = rules.iter().find(|(pattern, _)| tokens[i..].starts_with(pattern)) else {
+                out.push(words[i].clone());
+                i += 1;
+                continue;
+            };
+            let matched = &words[i..i + pattern.len()];
+            let (first, last) = (&matched[0], &matched[matched.len() - 1]);
+            let lead = &first.text[..first.text.len() - first.text.trim_start().len()];
+            let trail = TRAIL.find(last.text.trim_end()).map_or("", |m| m.as_str());
+            out.push(Word {
+                text: format!("{lead}{right}{trail}"),
+                t1: last.t1,
+                confidence: matched.iter().map(|w| w.confidence).fold(f64::INFINITY, f64::min),
+                ..first.clone()
+            });
+            i += pattern.len();
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::align::tests::word;
+
+    #[test]
+    fn corrections_span_words_and_keep_punctuation() {
+        let v = Vocabulary { terms: vec!["FAU".into()], corrections: [("Mr Fan Fress".to_string(), "Mr. Fentriss".to_string()), ("fau".into(), "FAU".into())].into() };
+        let words = vec![word(" Mr.", 0.0, 0.2), word(" fan", 0.2, 0.4), word(" Fress,", 0.4, 0.9), word(" Fau", 1.0, 1.2), word(" ok", 1.2, 1.3)];
+        let out = v.correct(words);
+        assert_eq!(out.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), [" Mr. Fentriss,", " FAU", " ok"]);
+        assert_eq!((out[0].t0, out[0].t1), (0.0, 0.9));
+        assert_eq!(v.hints().unwrap(), "FAU, Mr. Fentriss");
+    }
+}
