@@ -2,7 +2,7 @@
 //! Python app: `ggml:small` for Whisper, and the speaker models by their names.
 
 use std::fs::{File, TryLockError};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -219,7 +219,7 @@ fn install(root: &Path, name: &str, url: &str, sha256: Option<&str>, progress: P
     }
     std::fs::create_dir_all(root).with_context(|| format!("{}", root.display()))?;
     let part = root.join(format!(".{}.rust.part", name.replace(':', "-")));
-    let mut file = File::options().create(true).write(true).truncate(false).open(&part)?;
+    let mut file = File::options().create(true).read(true).write(true).truncate(false).open(&part)?;
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => bail!("It is already being downloaded"),
@@ -229,16 +229,17 @@ fn install(root: &Path, name: &str, url: &str, sha256: Option<&str>, progress: P
         if let Some(expected) = sha256 {
             ensure!(found == expected, "The file is damaged or not the expected one (checksum {found})");
         }
-        put(root, name, url, &part)
+        put(root, name, url, file, &part)
     });
-    drop(file);
     let _ = std::fs::remove_file(&part); // gone already after a success with a single file
     result?;
     ensure!(present(root, name).is_some(), "The download does not contain the model");
     Ok(())
 }
 
-fn put(root: &Path, name: &str, url: &str, part: &Path) -> Result<()> {
+/// `file` is `part`, opened and locked: on Windows nothing else can read it then, and a folder
+/// with an open file in it cannot be renamed.
+fn put(root: &Path, name: &str, url: &str, mut file: File, part: &Path) -> Result<()> {
     if let Some(path) = single_file(root, name) {
         std::fs::create_dir_all(path.parent().expect("it is in a folder"))?;
         return Ok(std::fs::rename(part, path)?);
@@ -247,9 +248,11 @@ fn put(root: &Path, name: &str, url: &str, part: &Path) -> Result<()> {
     let content = staging.path().join("model");
     std::fs::create_dir(&content)?;
     if url.ends_with(".tar.bz2") {
-        unpack(File::open(part)?, &content)?;
+        file.rewind()?;
+        unpack(file, &content)?;
     } else {
         std::fs::rename(part, content.join(url.rsplit('/').next().unwrap_or("model.onnx")))?;
+        drop(file);
     }
     let target = root.join(name);
     if target.exists() {
