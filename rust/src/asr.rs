@@ -12,8 +12,9 @@ use whisper_rs::{
 };
 
 use crate::bandwidth::median;
-use crate::config::{vad_model, whisper_model, Asr};
+use crate::config::Asr;
 use crate::model::Word;
+use crate::models;
 use crate::vad::Vad;
 use crate::SAMPLE_RATE;
 
@@ -72,7 +73,7 @@ impl Whisper {
 
     pub fn new(asr: &Asr, hints: Option<String>) -> Result<Self> {
         whisper_rs::install_logging_hooks();
-        let path = whisper_model(&asr.model)?;
+        let path = models::whisper(&asr.model)?;
         let preset = dtw_preset(&asr.model);
         let mut params = WhisperContextParameters::default();
         params.use_gpu(match asr.device.as_str() {
@@ -92,7 +93,7 @@ impl Whisper {
         let tokenizer = Tokenizer::new((0..context.token_eot()).filter_map(|id| Some((context.token_to_bytes(id).ok()?.to_vec(), id))));
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let threads = if asr.cpu_threads > 0 { asr.cpu_threads } else { cores.min(8) as i32 };
-        let vad = Vad::new(&vad_model()?, asr.vad_threshold, asr.vad_threshold_narrowband)?;
+        let vad = Vad::new(&models::vad()?, asr.vad_threshold, asr.vad_threshold_narrowband)?;
         Ok(Self { context, state, tokenizer, vad, threads, beam_size: asr.beam_size, dtw, hints, style: asr.style_prompt })
     }
 

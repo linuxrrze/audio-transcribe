@@ -44,3 +44,15 @@ msgid "{n} speaker"
 msgid_plural "{n} speakers"
 msgstr[0] "{n} Sprecher"
 msgstr[1] "{n} Sprecher"
+
+msgid "Downloading…"
+msgstr "Wird heruntergeladen…"
+
+msgid "Transcribing needs models that are not on this computer yet."
+msgstr "Zum Transkribieren fehlen noch Modelle auf diesem Computer."
+
+msgid "Download"
+msgstr "Herunterladen"
+
+msgid "Download ({})"
+msgstr "Herunterladen ({})"

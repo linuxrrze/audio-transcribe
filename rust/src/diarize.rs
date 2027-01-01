@@ -8,7 +8,8 @@ use sherpa_onnx::{
 };
 
 use crate::align::Turn;
-use crate::config::{onnx_model, Speakers};
+use crate::config::Speakers;
+use crate::models;
 use crate::SAMPLE_RATE;
 
 pub struct Diarizer {
@@ -22,7 +23,7 @@ impl Diarizer {
     pub fn new(speakers: &Speakers) -> Result<Self> {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         let num_threads = if speakers.num_threads > 0 { speakers.num_threads } else { (cores / 2).max(1) as i32 };
-        let file = |name: &str| Ok::<_, anyhow::Error>(Some(onnx_model(name)?.to_string_lossy().into_owned()));
+        let file = |name: &str| Ok::<_, anyhow::Error>(Some(models::onnx(name)?.to_string_lossy().into_owned()));
         let embedding = SpeakerEmbeddingExtractorConfig { model: file(&speakers.embedding_model)?, num_threads, ..Default::default() };
         let config = OfflineSpeakerDiarizationConfig {
             segmentation: OfflineSpeakerSegmentationModelConfig {

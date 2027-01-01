@@ -12,10 +12,14 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::config::Config;
 use crate::export::clock;
 use crate::model::Transcript;
+use crate::models;
 use crate::pipeline::Stage;
 use crate::store;
 
 slint::include_modules!();
+
+/// The window's stage for a download; the others are those of a transcription.
+const DOWNLOADING: i32 = 5;
 
 pub struct App {
     pub window: AppWindow,
@@ -56,6 +60,7 @@ impl App {
             }
         };
         app.window.on_transcribe_file(handler(App::choose_file));
+        app.window.on_download(handler(App::download));
         app.window.on_dismiss_error(handler(|app| app.window.set_error("".into())));
         app.window.on_cancel(handler(|app| {
             app.cancel.store(true, Ordering::Relaxed);
@@ -68,6 +73,7 @@ impl App {
             }
         });
         app.refresh()?;
+        app.find_missing()?;
         Ok(app)
     }
 
@@ -77,6 +83,14 @@ impl App {
         *self.sessions.borrow_mut() = sessions;
         self.window.set_sessions(ModelRc::new(VecModel::from(rows)));
         Ok(())
+    }
+
+    /// Without its models the window offers their download.
+    fn find_missing(&self) -> Result<Vec<String>> {
+        let missing = models::missing(&self.config, true)?;
+        self.window.set_missing(missing.join(", ").into());
+        self.window.set_missing_size(models::total_size(&missing).unwrap_or_default().into());
+        Ok(missing)
     }
 
     /// Opens the session at this place in the list.
@@ -110,20 +124,50 @@ impl App {
 
     /// Transcribes a file in the background and opens the new session.
     pub fn transcribe(&self, file: PathBuf) {
-        let w = &self.window;
-        w.set_file(file.file_name().unwrap_or_default().to_string_lossy().as_ref().into());
-        w.set_error("".into());
-        w.set_stage(0);
-        w.set_share(0.0);
-        w.set_cancelling(false);
-        w.set_running(true);
-        self.cancel.store(false, Ordering::Relaxed);
+        match self.find_missing() {
+            Ok(missing) if missing.is_empty() => {}
+            Ok(_) => return, // the window says so
+            Err(e) => return self.window.set_error(format!("{e:#}").into()),
+        }
+        self.start(&file.file_name().unwrap_or_default().to_string_lossy(), 0);
         let (cancel, config) = (self.cancel.clone(), self.config.clone());
         std::thread::spawn(move || {
             let result = transcribe(&file, &config, &cancel);
             let cancelled = cancel.load(Ordering::Relaxed);
             on_app(move |app| app.finished(result, cancelled));
         });
+    }
+
+    /// Downloads the missing models in the background.
+    pub fn download(&self) {
+        let names = match self.find_missing() {
+            Ok(names) => names,
+            Err(e) => return self.window.set_error(format!("{e:#}").into()),
+        };
+        self.start("", DOWNLOADING);
+        let cancel = self.cancel.clone();
+        std::thread::spawn(move || {
+            let result = download(&names, &cancel);
+            let cancelled = cancel.load(Ordering::Relaxed);
+            on_app(move |app| {
+                app.window.set_running(false);
+                if let (Err(e), false) = (result.and(app.find_missing()), cancelled) {
+                    app.window.set_error(format!("{e:#}").into());
+                }
+            });
+        });
+    }
+
+    /// Shows the progress of something that can be cancelled.
+    fn start(&self, what: &str, stage: i32) {
+        let w = &self.window;
+        w.set_file(what.into());
+        w.set_error("".into());
+        w.set_stage(stage);
+        w.set_share(0.0);
+        w.set_cancelling(false);
+        w.set_running(true);
+        self.cancel.store(false, Ordering::Relaxed);
     }
 
     fn finished(&self, result: Result<PathBuf>, cancelled: bool) {
@@ -138,6 +182,30 @@ impl App {
             self.window.set_error(format!("{e:#}").into());
         }
     }
+}
+
+fn download(names: &[String], cancel: &AtomicBool) -> Result<()> {
+    for name in names {
+        let title = name.clone();
+        on_app(move |app| {
+            app.window.set_file(title.into());
+            app.window.set_share(0.0);
+        });
+        let mut shown = 0;
+        models::download(name, &mut |done, size| {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            // not for each of the many small pieces
+            let share = (done * 500).checked_div(size).unwrap_or(0);
+            if share != shown {
+                shown = share;
+                on_app(move |app| app.window.set_share(share as f32 / 500.0));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 fn transcribe(file: &Path, config: &Config, cancel: &AtomicBool) -> Result<PathBuf> {

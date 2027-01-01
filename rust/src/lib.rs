@@ -12,6 +12,7 @@ pub mod export;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod model;
+pub mod models;
 pub mod pipeline;
 pub mod resegment;
 pub mod store;

@@ -16,10 +16,9 @@ Needs a C++ compiler and CMake (for whisper.cpp); on Linux the window also needs
 GitHub (or set `SHERPA_ONNX_LIB_DIR`). GPU: add the feature `vulkan`, `metal` or `cuda`
 (not tried yet).
 
-There is no model download yet. The Python app gets the models (`models download`, for
-Whisper `ggml:small`); `ggml-silero-v6.2.0.bin` from
-<https://huggingface.co/ggml-org/whisper-vad> goes next to the Whisper model in
-`models/whisper.cpp`.
+`tx transcribe` downloads the models it needs the first time, and the window offers to.
+`tx models list` and `tx models download` do it separately. The Python app finds the speaker
+models and `ggml:` models that were downloaded here, and the other way round.
 
 ## What takes the place of what
 
@@ -29,7 +28,8 @@ Whisper `ggml:small`); `ggml-silero-v6.2.0.bin` from
 | sherpa-onnx (speakers, voice embeddings) | the same library and models (`sherpa-onnx`), `diarize.rs` |
 | sherpa-onnx `FastClustering` | not in its Rust interface: `kodama`, `cluster.rs` |
 | Silero VAD from faster-whisper | Silero in whisper.cpp, same rules for regions, `vad.rs` |
-| PyAV (FFmpeg) | `symphonia` and `rubato`, `audio.rs` |
+| PyAV (FFmpeg) | `symphonia`, libopus and `rubato`, `audio.rs` |
+| model download from Hugging Face and GitHub | the same files with `ureq`, `models.rs` |
 | PySide6 | Slint, `gui.rs` and `ui/` |
 | gettext | Slint's bundled translations, `lang/` |
 
@@ -40,8 +40,10 @@ Whisper `ggml:small`); `ggml-silero-v6.2.0.bin` from
 | Transcribing files: speakers, languages, second speaker pass, vocabulary | works |
 | Sessions (same format), text and JSON export | works |
 | Window: list and read sessions, transcribe a file; English and German | works |
-| Model download, setup | to do |
-| Opus (WebM, voice messages), AMR, WMA | to do: `symphonia` does not decode them |
+| Model download: command line and window | works |
+| Opus (WebM, Ogg voice messages), mono and stereo | works |
+| Opus with more than two channels, AMR, WMA | to do: there is no decoder for them here |
+| First-run setup: choosing a model for the computer, languages | to do, with the settings |
 | Known speakers: voiceprints, naming, suggestions (SQLite) | to do |
 | Editing and playing in the window, speaker panel, settings, other exports | to do |
 | Live transcription: microphone, system and application audio | to do, the largest part |
@@ -60,13 +62,12 @@ to see that nothing is broken, not to rank them.
 
 ## Next steps
 
-1. Model download and setup; an Opus decoder.
-2. Voiceprints and naming speakers, on the same database.
-3. The window: editing, playing, settings, exports.
-4. Live transcription. whisper.cpp was slower than faster-whisper here on the CPU (8.2 s
+1. Voiceprints and naming speakers, on the same database.
+2. The window: editing, playing, settings and first-run setup, exports.
+3. Live transcription. whisper.cpp was slower than faster-whisper here on the CPU (8.2 s
    against 4.0 s until text appears, `../docs/BENCHMARKS.md`); `ct2rs`, which runs the
    faster-whisper models, is the alternative to try first.
-5. Packages, then the benchmark suite on both versions to decide about switching.
+4. Packages, then the benchmark suite on both versions to decide about switching.
 
 ## Traps
 

@@ -1,5 +1,6 @@
 //! Transcribes a file in the real window and saves screenshots of it, with throwaway
-//! sessions and the default settings.
+//! sessions and the default settings. Missing models are downloaded first; to see that, set
+//! TRANSCRIBE_MODELS_DIR to an empty folder (TX_MODEL: another Whisper model than `small`).
 //!
 //!     xvfb-run -a cargo run --release --features gui --example shots -- talk.mp3 out-dir
 
@@ -27,6 +28,7 @@ fn main() {
     let sessions = tempfile::tempdir().expect("sessions");
     let mut config = Config { sessions_dir: sessions.path().to_string_lossy().into_owned(), ..Default::default() };
     config.asr.device = "cpu".into();
+    config.asr.model = std::env::var("TX_MODEL").unwrap_or(config.asr.model);
     let app = App::new(config).expect("window");
     app.window.show().expect("window");
     let (state, out, file) = (Rc::new(RefCell::new(0)), out.clone(), file.clone());
@@ -35,6 +37,20 @@ fn main() {
     timer.start(TimerMode::Repeated, Duration::from_millis(300), move || {
         let (app, mut step) = (&running, state.borrow_mut());
         match *step {
+            0 if app.window.get_missing() != "" => {
+                save(app, &out.join("missing.png"));
+                app.download();
+                *step = 10;
+            }
+            10 if app.window.get_share() > 0.2 && app.window.get_running() => {
+                save(app, &out.join("downloading.png"));
+                *step = 11;
+            }
+            10 | 11 if !app.window.get_running() => {
+                assert_eq!(app.window.get_error(), "");
+                assert_eq!(app.window.get_missing(), "");
+                *step = 0;
+            }
             0 => {
                 save(app, &out.join("empty.png"));
                 app.transcribe(file.clone());
@@ -44,7 +60,7 @@ fn main() {
                 save(app, &out.join("running.png"));
                 *step = 2;
             }
-            _ if !app.window.get_running() && *step < 3 => *step = 3, // time to draw it
+            1 | 2 if !app.window.get_running() => *step = 3, // time to draw it
             3 => {
                 save(app, &out.join("transcript.png"));
                 assert_eq!(app.window.get_error(), "");

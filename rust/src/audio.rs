@@ -2,11 +2,13 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use anyhow::{anyhow, bail, Context, Result};
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{Fft, FixedSync, Resampler};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
@@ -14,6 +16,14 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use crate::SAMPLE_RATE;
+
+/// Symphonia's decoders, and libopus (WebM, voice messages).
+static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
+    codecs
+});
 
 /// A file's first audio track as 16 kHz mono.
 pub fn load(path: &Path) -> Result<Vec<f32>> {
@@ -30,7 +40,7 @@ pub fn load(path: &Path) -> Result<Vec<f32>> {
     let track = format.default_track(TrackType::Audio).ok_or_else(|| anyhow!("{name} contains no audio"))?;
     let track_id = track.id;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!("{name}: unknown audio format"))?;
-    let mut decoder = symphonia::default::get_codecs()
+    let mut decoder = CODECS
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|e| anyhow!("Cannot read audio from {name}: {e}"))?;
     let (mut mono, mut rate, mut frame): (Vec<f32>, u32, Vec<f32>) = (Vec::new(), 0, Vec::new());
@@ -123,6 +133,16 @@ mod tests {
         // nothing is shifted in time
         let expected = tone(SAMPLE_RATE, 3);
         assert!(middle.iter().zip(&expected[SAMPLE_RATE..]).all(|(a, b)| (a - b).abs() < 0.01));
+    }
+
+    #[test]
+    fn opus_is_read_from_ogg_and_webm() {
+        for name in ["tone.opus", "tone.webm"] {
+            let audio = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)).unwrap();
+            assert!(audio.len().abs_diff(SAMPLE_RATE) <= 400, "{name}: {}", audio.len()); // WebM keeps some padding
+            let crossings = audio[1600..14_400].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+            assert!(crossings.abs_diff(352) <= 1, "{name}: {crossings}"); // 440 Hz for 0.8 s
+        }
     }
 
     #[test]

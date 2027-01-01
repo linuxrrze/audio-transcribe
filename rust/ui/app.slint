@@ -31,15 +31,19 @@ export component AppWindow inherits Window {
 
     in property <bool> running;
     in property <bool> cancelling;
-    // 0 loading, 1 speakers, 2 languages, 3 transcribing, 4 assigning speakers
+    // 0 loading, 1 speakers, 2 languages, 3 transcribing, 4 assigning speakers, 5 downloading
     in property <int> stage;
     in property <float> share;
     in property <string> file;
     in property <string> error;
+    // models that have to be downloaded first, and how large they are if that is known
+    in property <string> missing;
+    in property <string> missing-size;
 
     callback select(int);
     callback transcribe-file();
     callback cancel();
+    callback download();
     callback dismiss-error();
 
     HorizontalLayout {
@@ -52,7 +56,7 @@ export component AppWindow inherits Window {
             TextButton {
                 text: @tr("Transcribe file…");
                 primary: true;
-                enabled: !root.running;
+                enabled: !root.running && root.missing == "";
                 clicked => {
                     root.transcribe-file();
                 }
@@ -130,6 +134,37 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            if root.missing != "" && !root.running: Card {
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 16px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: @tr("Transcribing needs models that are not on this computer yet.");
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.missing;
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    TextButton {
+                        text: root.missing-size == "" ? @tr("Download") : @tr("Download ({})", root.missing-size);
+                        primary: true;
+                        clicked => {
+                            root.download();
+                        }
+                    }
+                }
+            }
             if root.running: Card {
                 HorizontalLayout {
                     padding: 12px;
@@ -144,6 +179,7 @@ export component AppWindow inherits Window {
                                 : root.stage == 1 ? @tr("Finding speakers…")
                                 : root.stage == 2 ? @tr("Detecting languages…")
                                 : root.stage == 3 ? @tr("Transcribing…")
+                                : root.stage == 5 ? @tr("Downloading…")
                                 : @tr("Assigning speakers…"));
                             color: Theme.text;
                             font-size: 13px;

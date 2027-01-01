@@ -1,12 +1,12 @@
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use transcribe::config::Config;
 use transcribe::model::Transcript;
 use transcribe::pipeline::Stage;
-use transcribe::{export, store};
+use transcribe::{export, models, store};
 
 /// Local transcription with speaker identification.
 #[derive(Parser)]
@@ -51,6 +51,11 @@ enum Command {
         #[arg(long)]
         no_save_session: bool,
     },
+    /// The models for speech recognition and speakers
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
     /// List the sessions
     Sessions,
     /// Print a session's transcript
@@ -67,6 +72,17 @@ enum Command {
     Gui,
 }
 
+#[derive(Subcommand)]
+enum ModelsCommand {
+    /// List the models and whether they are there
+    List,
+    /// Download models
+    Download {
+        /// Names as in the list, or ggml:<Whisper model>; otherwise all that the settings need
+        names: Vec<String>,
+    },
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Transcribe { file, model, lang, speakers, device, no_diarize, format, out, no_save_session } => {
@@ -74,12 +90,21 @@ fn main() -> Result<()> {
             config.asr.model = model.unwrap_or(config.asr.model);
             config.asr.languages = lang.unwrap_or(config.asr.languages);
             config.asr.device = device.unwrap_or(config.asr.device);
+            download(&models::missing(&config, !no_diarize)?)?;
             let (samples, transcript) = store::transcribe(&file, &config, !no_diarize, speakers.map(usize::from), &mut show)?;
             if !no_save_session {
                 let dir = store::save(&file, &samples, &transcript, &config, config.keep_file_audio)?;
                 eprintln!("Session: {}", dir.display());
             }
             emit(&transcript, format, out.as_deref())
+        }
+        Command::Models { command: ModelsCommand::List } => list_models(),
+        Command::Models { command: ModelsCommand::Download { names } } => {
+            let names = if names.is_empty() { models::missing(&Config::load()?, true)? } else { names };
+            if names.is_empty() {
+                eprintln!("All models are there.");
+            }
+            download(&names)
         }
         Command::Sessions => {
             for dir in store::list(&Config::load()?.sessions_dir()?) {
@@ -90,6 +115,51 @@ fn main() -> Result<()> {
         Command::Export { session, format, out } => emit(&Transcript::load(&store::transcript_path(&session))?, format, out.as_deref()),
         #[cfg(feature = "gui")]
         Command::Gui => transcribe::gui::run(),
+    }
+}
+
+fn list_models() -> Result<()> {
+    let needed = models::needed(&Config::load()?, true);
+    let others = models::ASSETS.iter().map(|a| a.name.to_string()).filter(|name| !needed.contains(name));
+    for name in needed.iter().cloned().chain(others) {
+        let state = if models::is_present(&name)? { "there" } else if needed.contains(&name) { "missing" } else { "-" };
+        let size = models::size_mb(&name).map_or(String::new(), |mb| format!("{mb} MB"));
+        let description = models::ASSETS.iter().find(|a| a.name == name).map_or("Whisper: writes down what is said", |a| a.description);
+        println!("{name:26} {state:8} {size:>8}  {description}");
+    }
+    println!("Folder: {}", models::dir()?.display());
+    Ok(())
+}
+
+fn download(names: &[String]) -> Result<()> {
+    names.iter().try_for_each(|name| models::check_name(name))?;
+    for name in names {
+        let terminal = std::io::stderr().is_terminal();
+        if !terminal {
+            eprintln!("Downloading {name}");
+        }
+        let mut shown = None;
+        models::download(name, &mut |done, size| {
+            let text = match (100 * done).checked_div(size) {
+                Some(percent) => format!("{percent:3} %"),
+                None => format!("{} MB", done / 1_000_000),
+            };
+            if terminal && shown.as_ref() != Some(&text) {
+                eprint!("\r\x1b[KDownloading {name} {text}");
+                std::io::stderr().flush().context("progress")?;
+                shown = Some(text);
+            }
+            Ok(())
+        })
+        .inspect_err(|_| end_line(terminal))?;
+        end_line(terminal);
+    }
+    Ok(())
+}
+
+fn end_line(terminal: bool) {
+    if terminal {
+        eprintln!();
     }
 }
 

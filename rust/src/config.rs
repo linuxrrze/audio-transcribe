@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use serde::Deserialize;
 
-const APP_NAME: &str = "transcribe";
+pub(crate) const APP_NAME: &str = "transcribe";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -106,59 +106,6 @@ impl Config {
         }
         Ok(dirs::data_dir().context("no data folder")?.join(APP_NAME).join("sessions"))
     }
-}
-
-fn models_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("TRANSCRIBE_MODELS_DIR").filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(dir));
-    }
-    Ok(dirs::cache_dir().context("no cache folder")?.join(APP_NAME).join("models"))
-}
-
-/// The model files, where the Python app downloads them to.
-pub fn whisper_model(name: &str) -> Result<PathBuf> {
-    if name.ends_with(".bin") {
-        return present(PathBuf::from(name), name, "");
-    }
-    present(models_dir()?.join("whisper.cpp").join(format!("ggml-{name}.bin")), &format!("ggml:{name}"), &python_app(&format!("ggml:{name}")))
-}
-
-pub fn vad_model() -> Result<PathBuf> {
-    present(models_dir()?.join("whisper.cpp").join("ggml-silero-v6.2.0.bin"), "ggml-silero-v6.2.0.bin", "Get it from https://huggingface.co/ggml-org/whisper-vad")
-}
-
-/// A speech model in ONNX format: the only such file in its folder, or `model.onnx` of an
-/// unpacked archive.
-pub fn onnx_model(name: &str) -> Result<PathBuf> {
-    let dir = models_dir()?.join(name);
-    let mut folders = vec![dir.clone()];
-    while let Some(folder) = folders.pop() {
-        let mut files: Vec<PathBuf> = Vec::new();
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path.extension().is_some_and(|e| e == "onnx") {
-                files.push(path);
-            }
-        }
-        files.sort();
-        if let Some(model) = files.iter().find(|f| f.file_name().is_some_and(|n| n == "model.onnx")).or(files.first()) {
-            return Ok(model.clone());
-        }
-    }
-    present(dir, name, &python_app(name))
-}
-
-fn python_app(model: &str) -> String {
-    format!("Download it with the Python app: models download {model}")
-}
-
-fn present(path: PathBuf, name: &str, how: &str) -> Result<PathBuf> {
-    if !path.is_file() {
-        bail!("The model {name} is missing ({}). {how}", path.display());
-    }
-    Ok(path)
 }
 
 #[cfg(test)]
