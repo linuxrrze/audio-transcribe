@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-14]
+        os: [ubuntu-24.04, windows-2022, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +78,7 @@ jobs:
           uv run python -m transcribe.bench.suite report ci --baseline tests/bench/baseline-ci.json --tolerance 0.05
 
   macos-helper:
-    runs-on: macos-14  # Xcode 15.4: macOS 14.2+ SDK for Core Audio process taps
+    runs-on: macos-15  # Xcode 16: macOS 14.2+ SDK for Core Audio process taps
     steps:
       - uses: actions/checkout@v4
       - run: helpers/macos-audiotap/build.sh

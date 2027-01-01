@@ -105,7 +105,10 @@ def speakers_rename(old: str, new: str, db: DbOption = None) -> None:
     "merge", help=_("Move all voiceprints of DROP to KEEP and delete DROP."))
 def speakers_merge(keep: str, drop: str, db: DbOption = None) -> None:
     _config, store = _open(db)
-    store.merge_persons(_require(store, keep).id, _require(store, drop).id)
+    try:
+        store.merge_persons(_require(store, keep).id, _require(store, drop).id)
+    except ValueError as e:
+        raise _fail(e) from e
     console.print(_("Merged {drop} into {keep}").format(drop=drop, keep=keep))
 
 
