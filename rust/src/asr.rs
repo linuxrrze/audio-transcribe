@@ -22,6 +22,9 @@ use crate::SAMPLE_RATE;
 const VAD_MIN_SILENCE: f64 = 2.0;
 const VAD_PAD: f64 = 0.4;
 const WINDOW_S: f64 = 28.0; // speech per call (Whisper's window is 30 s)
+/// Speech without words from which on it is decoded once more. With 0.5 s, more words come out
+/// wrong than are found.
+const UNHEARD_S: f64 = 0.8;
 const MAX_PROMPT_TOKENS: usize = 220; // whisper.cpp keeps the last 223
 
 /// Whether Whisper knows a language, by its code such as "de".
@@ -148,7 +151,35 @@ impl Whisper {
     /// invent text. The previous window's text is the prompt only if it is well-formed:
     /// Whisper copies lower case without punctuation to everything that follows.
     pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>, progress: impl FnMut(f64) -> Result<()>) -> Result<Vec<Word>> {
-        self.decode(audio, language, None, Effort { beam_size: self.beam_size, retry: true, whole_window: true }, progress)
+        let mut words = self.decode(audio, language, None, Effort { beam_size: self.beam_size, retry: true, whole_window: true }, progress)?;
+        // Other times are too rough to tell where there are no words
+        if self.dtw {
+            self.hear_again(audio, language, &mut words)?;
+        }
+        Ok(words)
+    }
+
+    /// Among much speech, whisper.cpp leaves out short sentences now and then. Decodes speech
+    /// that got no words again, on its own, and adds its words.
+    fn hear_again(&mut self, audio: &[f32], language: Option<&str>, words: &mut Vec<Word>) -> Result<()> {
+        const MARGIN: f64 = 0.1;
+        let speech = self.vad.regions(audio, 0.2, 0.05)?;
+        for (t0, t1) in unheard(&speech, words) {
+            let start = (t0 - MARGIN).max(0.0);
+            let mut params = self.params(strategy(self.beam_size));
+            params.set_language(Some(language.unwrap_or("auto")));
+            params.set_temperature_inc(0.2);
+            let prompt = self.tokenizer.tokens(&self.prompt(language, None));
+            set_prompt(&mut params, &prompt);
+            self.state.full(params, crate::slice(audio, start, t1 + MARGIN))?;
+            let mut new = tokens_to_words(&self.tokens()?, self.dtw);
+            for word in &mut new {
+                word.t0 = (word.t0 + start).clamp(t0, t1);
+                word.t1 = (word.t1 + start).clamp(word.t0 + 0.01, t1 + MARGIN);
+            }
+            add_unheard(words, new, (t0 + t1) / 2.0);
+        }
+        Ok(())
     }
 
     /// The same for a few seconds of live audio, as fast as possible; `context` is the text
@@ -201,21 +232,13 @@ impl Whisper {
             if context.is_some() && prompt.len() > MAX_PROMPT_TOKENS {
                 prompt = self.tokenizer.tokens(&self.prompt(language, None)); // whisper.cpp would cut the hint words
             }
-            let strategy = match effort.beam_size {
-                ..=1 => SamplingStrategy::Greedy { best_of: 1 },
-                beam_size => SamplingStrategy::BeamSearch { beam_size, patience: -1.0 },
-            };
-            let mut params = self.params(strategy);
+            let mut params = self.params(strategy(effort.beam_size));
             params.set_language(Some(language.unwrap_or("auto")));
             params.set_temperature_inc(if effort.retry { 0.2 } else { 0.0 });
             if !effort.whole_window {
                 params.set_audio_ctx(audio_context(b - a));
             }
-            if !prompt.is_empty() {
-                params.set_tokens(&prompt);
-                // Exactly the prompt, no room for whisper.cpp's own feedback
-                params.set_n_max_text_ctx(prompt.len() as i32 + 1);
-            }
+            set_prompt(&mut params, &prompt);
             self.state.full(params, &speech[a..b])?;
             let start = a as f64 / SAMPLE_RATE as f64;
             let mut window = tokens_to_words(&self.tokens()?, self.dtw);
@@ -258,6 +281,55 @@ impl Whisper {
             }
         }
         Ok(out)
+    }
+}
+
+fn strategy(beam_size: i32) -> SamplingStrategy {
+    match beam_size {
+        ..=1 => SamplingStrategy::Greedy { best_of: 1 },
+        beam_size => SamplingStrategy::BeamSearch { beam_size, patience: -1.0 },
+    }
+}
+
+fn set_prompt<'a>(params: &mut FullParams<'a, 'a>, prompt: &'a [WhisperTokenId]) {
+    if !prompt.is_empty() {
+        params.set_tokens(prompt);
+        // Exactly the prompt, no room for whisper.cpp's own feedback
+        params.set_n_max_text_ctx(prompt.len() as i32 + 1);
+    }
+}
+
+/// The parts of speech in which there are no words for `UNHEARD_S` or longer.
+fn unheard(speech: &[(f64, f64)], words: &[Word]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for &(start, end) in speech {
+        let mut from = start;
+        for word in words.iter().filter(|w| w.t1 > start && w.t0 < end) {
+            if word.t0 - from >= UNHEARD_S {
+                out.push((from, word.t0));
+            }
+            from = from.max(word.t1);
+        }
+        if end - from >= UNHEARD_S {
+            out.push((from, end));
+        }
+    }
+    out
+}
+
+/// Puts words in at a time, unless Whisper is unsure of them, or they are there already and
+/// only their times were wrong.
+fn add_unheard(words: &mut Vec<Word>, new: Vec<Word>, time: f64) {
+    const SURE: f64 = 0.5;
+    let n = new.len();
+    if n == 0 || new.iter().map(|w| w.confidence).sum::<f64>() / (n as f64) < SURE {
+        return;
+    }
+    let plain = |words: &[Word]| -> Vec<String> { words.iter().map(|w| w.text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()).collect() };
+    let at = words.iter().position(|w| w.t0 > time).unwrap_or(words.len());
+    let near = plain(&words[at.saturating_sub(n + 1)..(at + n + 1).min(words.len())]);
+    if !near.windows(n).any(|w| w == plain(&new)) {
+        words.splice(at..at, new);
     }
 }
 
@@ -440,6 +512,25 @@ mod tests {
 
     fn token(text: &[u8], t0: f64, t1: f64, dtw: Option<f64>) -> Token {
         Token { text: text.to_vec(), t0, t1, dtw, p: 0.5 }
+    }
+
+    #[test]
+    fn speech_without_words_is_found() {
+        let words = [word(" one", 1.5, 2.0), word(" two", 2.5, 3.0)];
+        assert_eq!(unheard(&[(0.5, 4.0), (6.0, 6.7), (8.0, 9.0)], &words), [(0.5, 1.5), (3.0, 4.0), (8.0, 9.0)]);
+        assert_eq!(unheard(&[(1.0, 3.5)], &words), []);
+    }
+
+    #[test]
+    fn words_are_added_once_and_only_if_sure() {
+        let texts = |words: &[Word]| words.iter().map(|w| w.text.as_str()).collect::<String>();
+        let mut words = vec![word(" Yes.", 0.0, 0.5), word(" Good idea.", 3.0, 4.0)];
+        add_unheard(&mut words, vec![word(" Really?", 1.0, 2.0)], 1.5);
+        assert_eq!(texts(&words), " Yes. Really? Good idea.");
+        add_unheard(&mut words, vec![word(" good idea", 2.2, 2.9)], 2.5);
+        add_unheard(&mut words, vec![Word { confidence: 0.3, ..word(" Hm", 2.2, 2.9) }], 2.5);
+        add_unheard(&mut words, Vec::new(), 2.5);
+        assert_eq!(texts(&words), " Yes. Really? Good idea.");
     }
 
     #[test]

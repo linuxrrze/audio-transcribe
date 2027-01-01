@@ -162,6 +162,9 @@ records (a file, as if it were the microphone).
 - In the live transcript, somebody who answers in another language within 0.4 s can be
   translated or left out: Whisper has one language per utterance. The transcription at the
   end finds the languages by speaker.
+- whisper.cpp leaves out short sentences now and then when it gets half a minute at once.
+  `hear_again` in `asr.rs` decodes speech that got no words once more. Shorter windows are no
+  remedy: they made more errors.
 - sherpa-onnx cannot be stopped while it looks for speakers: cancelling waits for it.
 - `config.toml` belongs to both apps, and the Python app refuses settings it does not know:
   save only what it has. `Config::save` changes what differs and leaves the rest alone.
