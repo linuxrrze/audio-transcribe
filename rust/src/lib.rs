@@ -11,13 +11,16 @@ pub mod diarize;
 pub mod export;
 #[cfg(feature = "gui")]
 pub mod gui;
+pub mod identity;
 pub mod model;
 pub mod models;
+pub mod npz;
 pub mod pipeline;
 pub mod resegment;
 pub mod store;
 pub mod vad;
 pub mod vocabulary;
+pub mod voiceprints;
 
 /// All processing is on 16 kHz mono.
 pub const SAMPLE_RATE: usize = 16_000;

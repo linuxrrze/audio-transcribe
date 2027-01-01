@@ -14,6 +14,7 @@ use crate::align::{assign_speakers, words_to_segments, Turn};
 use crate::asr::Whisper;
 use crate::config::{Config, Speakers};
 use crate::diarize::Diarizer;
+use crate::identity::{extract, Exemplars};
 use crate::model::{Speaker, Transcript, Word};
 use crate::resegment::{resegment, speaker_count, Count};
 use crate::vocabulary::Vocabulary;
@@ -138,6 +139,12 @@ impl Engines {
         let mut transcript = Transcript::new(segments, speakers, meta);
         transcript.number_segments();
         Ok(transcript)
+    }
+
+    /// The voices of a transcript's speakers; `None` if speakers were not told apart.
+    pub fn exemplars(&self, audio: &[(String, Vec<f32>)], transcript: &Transcript) -> Result<Option<Exemplars>> {
+        let extract = |d: &Diarizer| extract(audio, transcript, &self.speakers.embedding_model, &mut |clip| d.embed(clip));
+        self.diarizer.as_ref().map(extract).transpose()
     }
 
     fn find_languages(&mut self, audio: &[f32], turns: &[Turn], duration: f64) -> Result<Languages> {

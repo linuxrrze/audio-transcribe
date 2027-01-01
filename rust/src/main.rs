@@ -1,3 +1,5 @@
+mod speakers_cli;
+
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -6,7 +8,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use transcribe::config::Config;
 use transcribe::model::Transcript;
 use transcribe::pipeline::Stage;
-use transcribe::{export, models, store};
+use transcribe::{export, identity, models, store};
 
 /// Local transcription with speaker identification.
 #[derive(Parser)]
@@ -56,6 +58,14 @@ enum Command {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    /// Known people and their voiceprints
+    Speakers {
+        /// Another database than the usual one
+        #[arg(long, global = true)]
+        db: Option<PathBuf>,
+        #[command(subcommand)]
+        command: speakers_cli::SpeakersCommand,
+    },
     /// List the sessions
     Sessions,
     /// Print a session's transcript
@@ -91,12 +101,13 @@ fn main() -> Result<()> {
             config.asr.languages = lang.unwrap_or(config.asr.languages);
             config.asr.device = device.unwrap_or(config.asr.device);
             download(&models::missing(&config, !no_diarize)?)?;
-            let (samples, transcript) = store::transcribe(&file, &config, !no_diarize, speakers.map(usize::from), &mut show)?;
+            let done = store::transcribe(&file, &config, !no_diarize, speakers.map(usize::from), &mut show)?;
+            identity::summary(&done.matches).iter().chain(&done.warning).for_each(|line| eprintln!("{line}"));
             if !no_save_session {
-                let dir = store::save(&file, &samples, &transcript, &config, config.keep_file_audio)?;
+                let dir = store::save(&file, &done, &config, config.keep_file_audio)?;
                 eprintln!("Session: {}", dir.display());
             }
-            emit(&transcript, format, out.as_deref())
+            emit(&done.transcript, format, out.as_deref())
         }
         Command::Models { command: ModelsCommand::List } => list_models(),
         Command::Models { command: ModelsCommand::Download { names } } => {
@@ -106,6 +117,7 @@ fn main() -> Result<()> {
             }
             download(&names)
         }
+        Command::Speakers { command, db } => speakers_cli::run(command, db),
         Command::Sessions => {
             for dir in store::list(&Config::load()?.sessions_dir()?) {
                 println!("{}", dir.display());

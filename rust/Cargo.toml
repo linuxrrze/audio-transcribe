@@ -51,6 +51,9 @@ tar = "0.4.47"
 bzip2 = "0.6"
 sha2 = "0.11"
 symphonia-adapter-libopus = "0.3"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+zip = { version = "9.10.1", default-features = false }
+base64 = "0.23.1"
 
 [build-dependencies]
 slint-build = { version = "1.19", optional = true }

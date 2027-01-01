@@ -30,6 +30,7 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | Silero VAD from faster-whisper | Silero in whisper.cpp, same rules for regions, `vad.rs` |
 | PyAV (FFmpeg) | `symphonia`, libopus and `rubato`, `audio.rs` |
 | model download from Hugging Face and GitHub | the same files with `ureq`, `models.rs` |
+| voiceprints: `sqlite3`, NumPy | the same database (`rusqlite`) and `exemplars.npz`, `voiceprints.rs`, `identity.rs`, `npz.rs` |
 | PySide6 | Slint, `gui.rs` and `ui/` |
 | gettext | Slint's bundled translations, `lang/` |
 
@@ -44,8 +45,10 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | Opus (WebM, Ogg voice messages), mono and stereo | works |
 | Opus with more than two channels, AMR, WMA | to do: there is no decoder for them here |
 | First-run setup: choosing a model for the computer, languages | to do, with the settings |
-| Known speakers: voiceprints, naming, suggestions (SQLite) | to do |
-| Editing and playing in the window, speaker panel, settings, other exports | to do |
+| Known speakers: naming, recognising, suggestions, joining split speakers; `tx speakers` | works |
+| Encrypted voiceprints (`speakers.encrypt_voiceprints`) | to do: with it on, nothing is stored, and encrypted ones are not read |
+| Managing known people in the window; learning a voice from the microphone | to do |
+| Editing and playing in the window, joining and correcting speakers, settings, other exports | to do |
 | Live transcription: microphone, system and application audio | to do, the largest part |
 | Packages (deb, Windows, macOS) | to do |
 
@@ -60,14 +63,18 @@ to see that nothing is broken, not to rank them.
 | AMI IS1008a, minutes 2–5, 4 people: word errors | 28.5 % | 25.6 % |
 | – speakers found | 5 | 4 |
 
+Known speakers, against the Python app: on the same sessions and database both take the same
+pieces of speech and give the same names, suggestions and scores (the dialogue, and five
+minutes each of AMI ES2011b and c with voices named in ES2011a). In those two meetings all
+four names given were right; the other two speakers stayed unnamed.
+
 ## Next steps
 
-1. Voiceprints and naming speakers, on the same database.
-2. The window: editing, playing, settings and first-run setup, exports.
-3. Live transcription. whisper.cpp was slower than faster-whisper here on the CPU (8.2 s
+1. The window: editing, playing, known people, settings and first-run setup, exports.
+2. Live transcription. whisper.cpp was slower than faster-whisper here on the CPU (8.2 s
    against 4.0 s until text appears, `../docs/BENCHMARKS.md`); `ct2rs`, which runs the
    faster-whisper models, is the alternative to try first.
-4. Packages, then the benchmark suite on both versions to decide about switching.
+3. Packages, then the benchmark suite on both versions to decide about switching.
 
 ## Traps
 

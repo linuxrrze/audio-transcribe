@@ -56,3 +56,45 @@ msgstr "Herunterladen"
 
 msgid "Download ({})"
 msgstr "Herunterladen ({})"
+
+msgid "Speaker {}"
+msgstr "Sprecher {}"
+
+msgid "Who is {}?"
+msgstr "Wer ist {}?"
+
+msgid "Name"
+msgstr "Name"
+
+msgid "Recognise this voice in future"
+msgstr "Diese Stimme künftig erkennen"
+
+msgid "The person agreed to storing their voiceprint"
+msgstr "Die Person hat der Speicherung ihres Stimmabdrucks zugestimmt"
+
+msgid "Voiceprints are biometric data. They stay on this computer. Delete them with: tx speakers delete"
+msgstr "Stimmabdrücke sind biometrische Daten. Sie bleiben auf diesem Computer. Löschen mit: tx speakers delete"
+
+msgid "Storing voiceprints is turned off in the settings."
+msgstr "Das Speichern von Stimmabdrücken ist in den Einstellungen ausgeschaltet."
+
+msgid "Save"
+msgstr "Speichern"
+
+msgid "Saving…"
+msgstr "Wird gespeichert…"
+
+msgid "Is this {}?"
+msgstr "Ist das {}?"
+
+msgid "Yes"
+msgstr "Ja"
+
+msgid "No"
+msgstr "Nein"
+
+msgid "Name…"
+msgstr "Benennen…"
+
+msgid "Change…"
+msgstr "Ändern…"

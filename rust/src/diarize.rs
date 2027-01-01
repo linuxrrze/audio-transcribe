@@ -14,30 +14,57 @@ use crate::SAMPLE_RATE;
 
 pub struct Diarizer {
     config: OfflineSpeakerDiarizationConfig,
-    embedder: SpeakerEmbeddingExtractor,
+    embedder: Embedder,
+}
+
+/// Turns speech into numbers that are similar for the same voice.
+pub struct Embedder(SpeakerEmbeddingExtractor);
+
+fn embedding_config(speakers: &Speakers) -> Result<SpeakerEmbeddingExtractorConfig> {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let num_threads = if speakers.num_threads > 0 { speakers.num_threads } else { (cores / 2).max(1) as i32 };
+    Ok(SpeakerEmbeddingExtractorConfig { model: Some(file(&speakers.embedding_model)?), num_threads, ..Default::default() })
+}
+
+fn file(model: &str) -> Result<String> {
+    Ok(models::onnx(model)?.to_string_lossy().into_owned())
+}
+
+impl Embedder {
+    pub fn new(speakers: &Speakers) -> Result<Self> {
+        let extractor = SpeakerEmbeddingExtractor::create(&embedding_config(speakers)?);
+        Ok(Self(extractor.ok_or_else(|| anyhow!("Cannot load {}", speakers.embedding_model))?))
+    }
+
+    /// The voice embedding of a clip.
+    pub fn embed(&self, clip: &[f32]) -> Result<Vec<f32>> {
+        let compute = || {
+            let stream = self.0.create_stream()?;
+            stream.accept_waveform(SAMPLE_RATE as i32, clip);
+            stream.input_finished();
+            self.0.compute(&stream)
+        };
+        compute().ok_or_else(|| anyhow!("Cannot compare voices"))
+    }
 }
 
 impl Diarizer {
     pub const NAME: &str = "sherpa-onnx";
 
     pub fn new(speakers: &Speakers) -> Result<Self> {
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        let num_threads = if speakers.num_threads > 0 { speakers.num_threads } else { (cores / 2).max(1) as i32 };
-        let file = |name: &str| Ok::<_, anyhow::Error>(Some(models::onnx(name)?.to_string_lossy().into_owned()));
-        let embedding = SpeakerEmbeddingExtractorConfig { model: file(&speakers.embedding_model)?, num_threads, ..Default::default() };
+        let embedding = embedding_config(speakers)?;
         let config = OfflineSpeakerDiarizationConfig {
             segmentation: OfflineSpeakerSegmentationModelConfig {
-                pyannote: OfflineSpeakerSegmentationPyannoteModelConfig { model: file(&speakers.segmentation_model)?, ..Default::default() },
-                num_threads,
+                pyannote: OfflineSpeakerSegmentationPyannoteModelConfig { model: Some(file(&speakers.segmentation_model)?), ..Default::default() },
+                num_threads: embedding.num_threads,
                 ..Default::default()
             },
-            embedding: embedding.clone(),
+            embedding,
             clustering: FastClusteringConfig { num_clusters: -1, threshold: speakers.diarize_threshold, ..Default::default() },
             min_duration_on: 0.3,
             min_duration_off: 0.5,
         };
-        let embedder = SpeakerEmbeddingExtractor::create(&embedding).ok_or_else(|| anyhow!("Cannot load {}", speakers.embedding_model))?;
-        Ok(Self { config, embedder })
+        Ok(Self { config, embedder: Embedder::new(speakers)? })
     }
 
     /// The turns, sorted by start. `progress` gets the share done. This cannot be cancelled
@@ -55,12 +82,6 @@ impl Diarizer {
 
     /// The voice embedding of a clip.
     pub fn embed(&self, clip: &[f32]) -> Result<Vec<f32>> {
-        let compute = || {
-            let stream = self.embedder.create_stream()?;
-            stream.accept_waveform(SAMPLE_RATE as i32, clip);
-            stream.input_finished();
-            self.embedder.compute(&stream)
-        };
-        compute().ok_or_else(|| anyhow!("Cannot compare voices"))
+        self.embedder.embed(clip)
     }
 }

@@ -11,15 +11,18 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::config::Config;
 use crate::export::clock;
+use crate::identity;
 use crate::model::Transcript;
 use crate::models;
 use crate::pipeline::Stage;
 use crate::store;
+use crate::voiceprints::Voiceprints;
 
 slint::include_modules!();
 
-/// The window's stage for a download; the others are those of a transcription.
+/// The window's stages besides those of a transcription.
 const DOWNLOADING: i32 = 5;
+const LEARNING: i32 = 6;
 
 pub struct App {
     pub window: AppWindow,
@@ -72,6 +75,23 @@ impl App {
                 app.show(i as usize);
             }
         });
+        app.window.set_may_learn(identity::may_store(&app.config.speakers).is_ok());
+        let weak = Rc::downgrade(&app);
+        app.window.on_name_speaker(move |id, name, learn| {
+            if let Some(app) = weak.upgrade() {
+                app.name_speaker(id.into(), name.into(), learn, learn);
+            }
+        });
+        let weak = Rc::downgrade(&app);
+        app.window.on_answer(move |id, name, yes| {
+            let Some(app) = weak.upgrade() else { return };
+            if yes {
+                // Known people agreed when their voice was first stored
+                app.name_speaker(id.into(), name.into(), app.window.get_may_learn(), false);
+            } else if let Some(dir) = app.session() {
+                app.edited(identity::decline_suggestion(&dir, &id).err().map(|e| format!("{e:#}")));
+            }
+        });
         app.refresh()?;
         app.find_missing()?;
         Ok(app)
@@ -102,11 +122,52 @@ impl App {
                 w.set_heading(store::title(&transcript, &dir).into());
                 let duration = transcript.meta.get("duration_s").and_then(|d| d.as_f64());
                 w.set_length(clock(duration.or(transcript.segments.last().map(|s| s.t1)).unwrap_or_default()).into());
-                w.set_speakers(transcript.speakers.len() as i32);
+                w.set_speakers(ModelRc::new(VecModel::from(speakers(&transcript))));
                 w.set_lines(ModelRc::new(VecModel::from(lines(&transcript))));
                 w.set_current(index as i32);
             }
             Err(e) => self.window.set_error(format!("{e:#}").into()),
+        }
+    }
+
+    /// The folder of the session that is open.
+    fn session(&self) -> Option<PathBuf> {
+        self.sessions.borrow().get(usize::try_from(self.window.get_current()).ok()?).cloned()
+    }
+
+    /// Names a speaker of the open session, and learns the voice if `learn`.
+    fn name_speaker(&self, id: String, name: String, learn: bool, consent: bool) {
+        let Some(dir) = self.session() else { return };
+        self.start(&name, LEARNING);
+        let config = self.config.clone();
+        // May have to listen to the recording again
+        std::thread::spawn(move || {
+            let learned = || {
+                let db = learn.then(|| Voiceprints::open(&config.voiceprints()?)).transpose()?;
+                identity::name_speaker(&dir, &id, &name, consent, &config, db.as_ref())
+            };
+            let problem = match learned() {
+                Ok(_) => None,
+                Err(e) if learn => Some(match identity::name_speaker(&dir, &id, &name, false, &config, None) {
+                    Ok(_) => format!("The speaker has the name, but the voice was not learnt: {e:#}"),
+                    Err(e) => format!("{e:#}"),
+                }),
+                Err(e) => Some(format!("{e:#}")),
+            };
+            on_app(move |app| {
+                app.window.set_running(false);
+                app.edited(problem);
+            });
+        });
+    }
+
+    /// Shows the open session again after a change.
+    fn edited(&self, problem: Option<String>) {
+        if let Ok(index) = usize::try_from(self.window.get_current()) {
+            self.show(index);
+        }
+        if let Some(problem) = problem {
+            self.window.set_error(problem.into());
         }
     }
 
@@ -170,12 +231,13 @@ impl App {
         self.cancel.store(false, Ordering::Relaxed);
     }
 
-    fn finished(&self, result: Result<PathBuf>, cancelled: bool) {
+    fn finished(&self, result: Result<(PathBuf, Option<String>)>, cancelled: bool) {
         self.window.set_running(false);
-        let shown = result.and_then(|dir| {
+        let shown = result.and_then(|(dir, warning)| {
             self.refresh()?;
             let index = self.sessions.borrow().iter().position(|s| *s == dir);
             index.into_iter().for_each(|i| self.show(i));
+            self.window.set_error(warning.unwrap_or_default().into());
             Ok(())
         });
         if let (Err(e), false) = (shown, cancelled) {
@@ -208,7 +270,7 @@ fn download(names: &[String], cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn transcribe(file: &Path, config: &Config, cancel: &AtomicBool) -> Result<PathBuf> {
+fn transcribe(file: &Path, config: &Config, cancel: &AtomicBool) -> Result<(PathBuf, Option<String>)> {
     let mut report = |stage: Stage, share: f64| {
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
@@ -226,8 +288,9 @@ fn transcribe(file: &Path, config: &Config, cancel: &AtomicBool) -> Result<PathB
         });
         Ok(())
     };
-    let (samples, transcript) = store::transcribe(file, config, true, None, &mut report)?;
-    store::save(file, &samples, &transcript, config, config.keep_file_audio)
+    let done = store::transcribe(file, config, true, None, &mut report)?;
+    let dir = store::save(file, &done, config, config.keep_file_audio)?;
+    Ok((dir, done.warning))
 }
 
 fn row(dir: &Path) -> SessionRow {
@@ -241,14 +304,37 @@ fn row(dir: &Path) -> SessionRow {
     SessionRow { title: title.into(), when: when.into() }
 }
 
+fn number(id: &str) -> i32 {
+    id.get(1..).and_then(|n| n.parse().ok()).unwrap_or_default()
+}
+
+/// A speaker's name; empty for "Speaker 1", which the window says in its language.
+fn name(transcript: &Transcript, id: &str) -> slint::SharedString {
+    let label = transcript.speaker_label(id);
+    if label == format!("Speaker {}", number(id)) { Default::default() } else { label.into() }
+}
+
+fn speakers(transcript: &Transcript) -> Vec<SpeakerRow> {
+    let all: f64 = transcript.speakers.iter().map(|s| transcript.seconds_of(&s.id)).sum();
+    let row = |s: &crate::model::Speaker| SpeakerRow {
+        id: s.id.as_str().into(),
+        voice: number(&s.id),
+        name: name(transcript, &s.id),
+        share: (100.0 * transcript.seconds_of(&s.id) / all.max(1e-9)).round() as i32,
+        suggestion: s.suggestion.clone().unwrap_or_default().into(),
+    };
+    transcript.speakers.iter().map(row).collect()
+}
+
 fn lines(transcript: &Transcript) -> Vec<Line> {
     let mut before: Option<&str> = None;
     let line = |segment: &crate::model::Segment, same: bool| {
         let id = segment.speaker_id.as_deref().filter(|_| !same);
         Line {
             time: clock(segment.t0).into(),
-            speaker: id.map(|id| transcript.speaker_label(id)).unwrap_or_default().into(),
-            voice: id.and_then(|id| id.get(1..)?.parse().ok()).unwrap_or_default(),
+            heading: id.is_some(),
+            speaker: id.map(|id| name(transcript, id)).unwrap_or_default(),
+            voice: id.map(number).unwrap_or_default(),
             text: segment.text().into(),
         }
     };

@@ -3,7 +3,7 @@
 
 use crate::SAMPLE_RATE;
 
-const CUTOFF: f64 = 1e-4;
+pub(crate) const CUTOFF: f64 = 1e-4;
 const MIN_LEVEL: f32 = 1e-3; // quieter windows are silence: no evidence
 
 /// Energy above 4 kHz relative to 300-3400 Hz, or `None` without enough signal.

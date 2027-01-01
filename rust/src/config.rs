@@ -56,6 +56,17 @@ pub struct Speakers {
     pub min_speaker_share: f64,
     /// 0 = half the CPU cores
     pub num_threads: i32,
+    /// Label speakers who match stored voiceprints
+    pub identify_known: bool,
+    /// Join speakers who were recognised as the same person
+    pub merge_known: bool,
+    /// Off: nothing about voices is ever stored
+    pub store_voiceprints: bool,
+    pub encrypt_voiceprints: bool,
+    pub match_threshold_high: f64,
+    pub match_threshold_low: f64,
+    pub match_margin: f64,
+    pub max_exemplars_per_person: usize,
 }
 
 impl Default for Speakers {
@@ -68,6 +79,14 @@ impl Default for Speakers {
             speaker_count: "estimate".into(),
             min_speaker_share: 0.03,
             num_threads: 0,
+            identify_known: true,
+            merge_known: true,
+            store_voiceprints: true,
+            encrypt_voiceprints: false,
+            match_threshold_high: 0.75,
+            match_threshold_low: 0.60,
+            match_margin: 0.10,
+            max_exemplars_per_person: 30,
         }
     }
 }
@@ -79,11 +98,14 @@ pub struct Config {
     pub speakers: Speakers,
     pub sessions_dir: String,
     pub keep_file_audio: bool,
+    /// Another database of known people than the usual one; not a setting
+    #[serde(skip)]
+    pub voiceprints: Option<PathBuf>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { asr: Asr::default(), speakers: Speakers::default(), sessions_dir: String::new(), keep_file_audio: true }
+        Self { asr: Asr::default(), speakers: Speakers::default(), sessions_dir: String::new(), keep_file_audio: true, voiceprints: None }
     }
 }
 
@@ -98,6 +120,13 @@ impl Config {
 
     pub fn read(path: &Path) -> Result<Self> {
         toml::from_str(&std::fs::read_to_string(path)?).with_context(|| format!("{}", path.display()))
+    }
+
+    pub fn voiceprints(&self) -> Result<PathBuf> {
+        match &self.voiceprints {
+            Some(path) => Ok(path.clone()),
+            None => Ok(dirs::data_dir().context("no data folder")?.join(APP_NAME).join("voiceprints.sqlite")),
+        }
     }
 
     pub fn sessions_dir(&self) -> Result<PathBuf> {

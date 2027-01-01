@@ -1,5 +1,6 @@
 //! Transcribes a file in the real window and saves screenshots of it, with throwaway
-//! sessions and the default settings. Missing models are downloaded first; to see that, set
+//! sessions, no known people and the default settings. Then names the first speaker and
+//! transcribes the file again, in which they should be recognised. Missing models are downloaded first; to see that, set
 //! TRANSCRIBE_MODELS_DIR to an empty folder (TX_MODEL: another Whisper model than `small`).
 //!
 //!     xvfb-run -a cargo run --release --features gui --example shots -- talk.mp3 out-dir
@@ -21,12 +22,16 @@ fn save(app: &App, path: &Path) {
     encoder.write_header().and_then(|mut w| w.write_image_data(picture.as_bytes())).expect("picture");
 }
 
+fn names(app: &App) -> Vec<String> {
+    app.window.get_speakers().iter().map(|s| s.name.to_string()).collect()
+}
+
 fn main() {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let [file, out] = args.as_slice() else { panic!("usage: shots FILE OUT-DIR") };
     std::fs::create_dir_all(out).expect("out-dir");
     let sessions = tempfile::tempdir().expect("sessions");
-    let mut config = Config { sessions_dir: sessions.path().to_string_lossy().into_owned(), ..Default::default() };
+    let mut config = Config { sessions_dir: sessions.path().to_string_lossy().into_owned(), voiceprints: Some(sessions.path().join("voices.sqlite")), ..Default::default() };
     config.asr.device = "cpu".into();
     config.asr.model = std::env::var("TX_MODEL").unwrap_or(config.asr.model);
     let app = App::new(config).expect("window");
@@ -64,7 +69,27 @@ fn main() {
             3 => {
                 save(app, &out.join("transcript.png"));
                 assert_eq!(app.window.get_error(), "");
-                println!("{} lines, {} speakers", app.window.get_lines().row_count(), app.window.get_speakers());
+                println!("{} lines, {} speakers", app.window.get_lines().row_count(), names(app).len());
+                app.window.set_naming(0);
+                *step = 4;
+            }
+            4 => {
+                save(app, &out.join("naming.png"));
+                app.window.set_naming(-1);
+                app.window.invoke_name_speaker("S1".into(), "Anna".into(), true);
+                *step = 5;
+            }
+            5 if !app.window.get_running() => {
+                save(app, &out.join("named.png"));
+                assert_eq!((app.window.get_error(), names(app)[0].as_str()), ("".into(), "Anna"));
+                app.transcribe(file.clone());
+                *step = 6;
+            }
+            6 if !app.window.get_running() => *step = 7,
+            7 => {
+                save(app, &out.join("recognised.png"));
+                assert_eq!(app.window.get_error(), "");
+                println!("the second time: {:?}", names(app));
                 slint::quit_event_loop().expect("quit");
             }
             _ => {}

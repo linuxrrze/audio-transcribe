@@ -108,6 +108,18 @@ impl Transcript {
         }
     }
 
+    /// How long someone speaks.
+    pub fn seconds_of(&self, speaker: &str) -> f64 {
+        self.segments.iter().filter(|s| s.speaker_id.as_deref() == Some(speaker)).map(|s| s.t1 - s.t0).sum()
+    }
+
+    /// All that `drop` says becomes `keep`'s.
+    pub fn merge_speakers(&mut self, keep: &str, drop: &str) {
+        let words = self.segments.iter_mut().flat_map(|s| std::iter::once(&mut s.speaker_id).chain(s.words.iter_mut().map(|w| &mut w.speaker_id)));
+        words.filter(|id| id.as_deref() == Some(drop)).for_each(|id| *id = Some(keep.into()));
+        self.speakers.retain(|s| s.id != drop);
+    }
+
     pub fn speaker_label(&self, id: &str) -> String {
         match self.speakers.iter().find(|s| s.id == id) {
             Some(speaker) => speaker.label.clone(),

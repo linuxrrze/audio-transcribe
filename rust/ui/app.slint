@@ -1,4 +1,4 @@
-import { ListView } from "std-widgets.slint";
+import { ListView, LineEdit, CheckBox } from "std-widgets.slint";
 import { Theme, Card, TextButton } from "theme.slint";
 
 export struct SessionRow {
@@ -6,19 +6,120 @@ export struct SessionRow {
     when: string,
 }
 
+export struct SpeakerRow {
+    id: string,
+    voice: int,
+    // empty: nobody has named them
+    name: string,
+    // of the speech, in percent
+    share: int,
+    suggestion: string,
+}
+
 export struct Line {
     time: string,
+    // whether the speaker is shown, and the name, empty as above
+    heading: bool,
     speaker: string,
     // 1, 2, ...; 0: unknown
     voice: int,
     text: string,
 }
 
+global Names {
+    pure public function of(name: string, voice: int) -> string {
+        name == "" ? @tr("Speaker {}", voice) : name
+    }
+}
+
+// Asks who a speaker is
+component NameDialog inherits Rectangle {
+    in property <SpeakerRow> speaker;
+    in property <bool> may-learn;
+    callback done(name: string, learn: bool);
+    callback close();
+    property <bool> complete: input.text != "" && (!learn.checked || consent.checked);
+    background: #00000080;
+    // The window below must not react
+    TouchArea { }
+    init => {
+        input.focus();
+    }
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+        Card {
+            width: 440px;
+            height: content.preferred-height;
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: @tr("Who is {}?", Names.of(root.speaker.name, root.speaker.voice));
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                input := LineEdit {
+                    placeholder-text: @tr("Name");
+                    text: root.speaker.suggestion != "" ? root.speaker.suggestion : root.speaker.name;
+                    accepted => {
+                        if (root.complete) {
+                            root.done(self.text, learn.checked);
+                        }
+                    }
+                }
+                learn := CheckBox {
+                    text: @tr("Recognise this voice in future");
+                    checked: root.may-learn;
+                    enabled: root.may-learn;
+                }
+                consent := CheckBox {
+                    text: @tr("The person agreed to storing their voiceprint");
+                    enabled: learn.checked;
+                }
+                Text {
+                    text: root.may-learn
+                        ? @tr("Voiceprints are biometric data. They stay on this computer. Delete them with: tx speakers delete")
+                        : @tr("Storing voiceprints is turned off in the settings.");
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    TextButton {
+                        text: @tr("Cancel");
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                    TextButton {
+                        text: @tr("Save");
+                        primary: true;
+                        enabled: root.complete;
+                        clicked => {
+                            root.done(input.text, learn.checked);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: @tr("Transcribe");
     preferred-width: 1080px;
     preferred-height: 720px;
-    min-width: 720px;
+    min-width: 860px;
     min-height: 420px;
     background: Theme.window;
 
@@ -26,12 +127,13 @@ export component AppWindow inherits Window {
     in-out property <int> current: -1;
     in property <string> heading;
     in property <string> length;
-    in property <int> speakers;
+    in property <[SpeakerRow]> speakers;
     in property <[Line]> lines;
 
     in property <bool> running;
     in property <bool> cancelling;
-    // 0 loading, 1 speakers, 2 languages, 3 transcribing, 4 assigning speakers, 5 downloading
+    // 0 loading, 1 speakers, 2 languages, 3 transcribing, 4 assigning speakers, 5 downloading,
+    // 6 learning a voice (cannot be cancelled)
     in property <int> stage;
     in property <float> share;
     in property <string> file;
@@ -39,12 +141,19 @@ export component AppWindow inherits Window {
     // models that have to be downloaded first, and how large they are if that is known
     in property <string> missing;
     in property <string> missing-size;
+    // voiceprints may be stored
+    in property <bool> may-learn;
+    // the speaker in `speakers` who is being named, or -1
+    in-out property <int> naming: -1;
 
     callback select(int);
     callback transcribe-file();
     callback cancel();
     callback download();
     callback dismiss-error();
+    callback name-speaker(id: string, name: string, learn: bool);
+    // to "Is this ...?"
+    callback answer(id: string, name: string, yes: bool);
 
     HorizontalLayout {
         padding: 16px;
@@ -180,6 +289,7 @@ export component AppWindow inherits Window {
                                 : root.stage == 2 ? @tr("Detecting languages…")
                                 : root.stage == 3 ? @tr("Transcribing…")
                                 : root.stage == 5 ? @tr("Downloading…")
+                                : root.stage == 6 ? @tr("Saving…")
                                 : @tr("Assigning speakers…"));
                             color: Theme.text;
                             font-size: 13px;
@@ -199,7 +309,7 @@ export component AppWindow inherits Window {
                     }
                     TextButton {
                         text: @tr("Cancel");
-                        enabled: !root.cancelling;
+                        enabled: !root.cancelling && root.stage != 6;
                         clicked => {
                             root.cancel();
                         }
@@ -228,47 +338,128 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                     }
                     Text {
-                        text: root.length + " · " + @tr("{n} speaker" | "{n} speakers" % root.speakers);
+                        text: root.length + " · " + @tr("{n} speaker" | "{n} speakers" % root.speakers.length);
                         color: Theme.muted;
                         font-size: 13px;
                         vertical-alignment: center;
                     }
                 }
-                Card {
+                HorizontalLayout {
                     vertical-stretch: 1;
-                    ListView {
-                        x: 8px;
-                        y: 8px;
-                        width: parent.width - 16px;
-                        height: parent.height - 16px;
-                        for line in root.lines: HorizontalLayout {
-                            padding: 8px;
-                            spacing: 14px;
-                            Text {
-                                width: 62px;
-                                text: line.time;
-                                color: Theme.muted;
-                                font-size: 12px;
-                            }
-                            VerticalLayout {
-                                spacing: 2px;
-                                if line.speaker != "": Text {
-                                    text: line.speaker;
-                                    color: Theme.voice(line.voice);
-                                    font-size: 13px;
-                                    font-weight: 700;
-                                }
+                    spacing: 12px;
+                    Card {
+                        horizontal-stretch: 1;
+                        ListView {
+                            x: 8px;
+                            y: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height - 16px;
+                            for line in root.lines: HorizontalLayout {
+                                padding: 8px;
+                                spacing: 14px;
                                 Text {
-                                    text: line.text;
+                                    width: 62px;
+                                    text: line.time;
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                }
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    if line.heading: Text {
+                                        text: Names.of(line.speaker, line.voice);
+                                        color: Theme.voice(line.voice);
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: line.text;
+                                        color: Theme.text;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.speakers.length > 0: Card {
+                        width: 220px;
+                        ListView {
+                            x: 6px;
+                            y: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height - 12px;
+                            for speaker[i] in root.speakers: VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: Names.of(speaker.name, speaker.voice);
+                                        color: Theme.voice(speaker.voice);
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: speaker.share + " %";
+                                        color: Theme.muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if speaker.suggestion != "": Text {
+                                    text: @tr("Is this {}?", speaker.suggestion);
                                     color: Theme.text;
-                                    font-size: 14px;
+                                    font-size: 13px;
                                     wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 6px;
+                                    if speaker.suggestion != "": TextButton {
+                                        text: @tr("Yes");
+                                        primary: true;
+                                        enabled: !root.running;
+                                        clicked => {
+                                            root.answer(speaker.id, speaker.suggestion, true);
+                                        }
+                                    }
+                                    if speaker.suggestion != "": TextButton {
+                                        text: @tr("No");
+                                        enabled: !root.running;
+                                        clicked => {
+                                            root.answer(speaker.id, speaker.suggestion, false);
+                                        }
+                                    }
+                                    if speaker.suggestion == "": TextButton {
+                                        text: speaker.name == "" ? @tr("Name…") : @tr("Change…");
+                                        enabled: !root.running;
+                                        clicked => {
+                                            root.naming = i;
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if root.naming >= 0 && root.naming < root.speakers.length: NameDialog {
+        width: root.width;
+        height: root.height;
+        speaker: root.speakers[root.naming];
+        may-learn: root.may-learn;
+        close => {
+            root.naming = -1;
+        }
+        done(name, learn) => {
+            root.name-speaker(root.speakers[root.naming].id, name, learn);
+            root.naming = -1;
         }
     }
 }
