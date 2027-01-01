@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const APP_NAME: &str = "transcribe";
+const APP_NAME: &str = "transcribe";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -156,7 +156,7 @@ impl Default for Config {
 
 impl Config {
     pub fn load() -> Result<Self> {
-        let path = dirs::config_dir().context("no configuration folder")?.join(APP_NAME).join("config.toml");
+        let path = app_folder(dirs::config_dir())?.join("config.toml");
         Ok(Self { file: Some(path.clone()), ..if path.exists() { Self::read(&path)? } else { Self::default() } })
     }
 
@@ -182,7 +182,7 @@ impl Config {
     pub fn voiceprints(&self) -> Result<PathBuf> {
         match &self.voiceprints {
             Some(path) => Ok(path.clone()),
-            None => Ok(dirs::data_dir().context("no data folder")?.join(APP_NAME).join("voiceprints.sqlite")),
+            None => Ok(app_folder(dirs::data_dir())?.join("voiceprints.sqlite")),
         }
     }
 
@@ -190,8 +190,15 @@ impl Config {
         if !self.sessions_dir.is_empty() {
             return Ok(PathBuf::from(&self.sessions_dir));
         }
-        Ok(dirs::data_dir().context("no data folder")?.join(APP_NAME).join("sessions"))
+        Ok(app_folder(dirs::data_dir())?.join("sessions"))
     }
+}
+
+/// This app's folder in one of the user's, the same as the Python app's.
+pub(crate) fn app_folder(user: Option<PathBuf>) -> Result<PathBuf> {
+    // There: %LOCALAPPDATA%\\<company>\\<app>, and the app's name for want of a company
+    let user = if cfg!(windows) { dirs::data_local_dir().map(|dir| dir.join(APP_NAME)) } else { user };
+    Ok(user.context("the user has no folder for settings and data")?.join(APP_NAME))
 }
 
 fn change(document: &mut toml_edit::Table, old: &toml::Table, new: &toml::Table) -> Result<()> {

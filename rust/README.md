@@ -59,7 +59,8 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | – on Windows and macOS: microphone and what the computer plays | written, not tried at all |
 | – one application on macOS; levels of all devices at once (`tx levels`, “Check devices…”); live settings in the window (they are read from `config.toml`) | to do |
 | A recording that was interrupted | all but the last 10 seconds are there; `tx refine` completes the session |
-| Packages (deb, Windows, macOS) | to do |
+| Debian package | works on Ubuntu 26.04; the workflow tries it on Debian 13 and Ubuntu 24.04, too |
+| ZIP files for Windows and macOS | written; the code compiles for both, but neither was built or started yet |
 
 First comparison, both with whisper.cpp `small` on the CPU. One short recording each: enough
 to see that nothing is broken, not to rank them.
@@ -89,9 +90,39 @@ second more (`audio_context` in `asr.rs`): 0.5 s instead of 2 s, with nearly the
 word times on ten pieces of the dialogue. So a second engine is not needed. Files and the
 transcription after a recording still use all 30 seconds, as Whisper was trained.
 
+## What the Python app has and this does not
+
+The condition for taking its place. Compared command by command and dialog by dialog:
+
+| | missing here |
+|---|---|
+| Commands | `tx levels`, `tx setup`, shell completion; `tx sessions speakers`, `rename`, `merge`, `assign`, `edit` (the window can do this); `tx speakers add` |
+| `tx transcribe`, `tx live` | `--diarize-threshold`, `--vocab`, `--vocab-file`; `--no-keep-audio`, `--fast` |
+| `tx refine` | all options but `--speakers` |
+| Voiceprints | encryption; learning from the microphone; notes, single voiceprints, import and export in the window |
+| Window | “Check devices…”; settings for live transcription and the model for the recording |
+| Sound | one application on macOS; AMR and WMA files, Opus with more than two channels |
+| Graphics cards | the features exist but were never tried, and the packages are for the processor only |
+| Evidence | the benchmark suite has not run on this version; live recording has not been tried with real devices |
+
+## Packages
+
+    packaging/linux/deb.sh        # Debian package, for this and newer releases of the system
+    packaging/windows/zip.sh      # on Windows, in Git's bash
+    packaging/macos/app.sh        # on a Mac, for its kind of processor
+
+The results are in `target/package`. `.github/workflows/rust.yml` runs them for every push to
+the branch `rust`, installs or unpacks the results on clean systems, opens the window and
+transcribes a spoken sentence there (`packaging/check.sh`). The packages can be downloaded
+from the workflow's page; nothing is released. The Debian package has the same name as the
+Python app's and takes its place when installed; its version, such as 0.2.0+72, counts commits.
+
+They need a processor with AVX2 (from about 2013 on), otherwise the program says so. They are
+as fast as a build for this one processor (18.0 to 18.2 s for the dialogue, both).
+
 ## Next steps
 
-1. Packages, then the benchmark suite on both versions to decide about switching.
+1. What is missing above, then the benchmark suite on both versions to decide about switching.
 2. With the benchmark: encode less also for files. That would make the transcription after a
    recording much faster, which has many short pieces if people change the language.
 
@@ -110,8 +141,14 @@ records (a file, as if it were the microphone).
 - whisper.cpp's own tokenizer must not be called, so no `set_initial_prompt`: its
   `std::regex` gets mixed up with the copies in sherpa-onnx's library, and the program
   aborts with "free(): invalid pointer". `asr.rs` has its own.
-- whisper.cpp is built for the processor of the building computer (`GGML_NATIVE`). Packages
-  must turn that off and choose a common set of instructions, or they crash elsewhere.
+- whisper.cpp is built for the processor of the building computer. The packaging scripts turn
+  that off (`GGML_NATIVE=OFF`), in a target folder of their own: its build script does not
+  notice a change.
+- whisper-rs's bundled bindings do not compile on Windows. `packaging/windows/zip.sh` takes the
+  setting out of `.cargo/config.toml` for the build, and for that needs libclang.
+- cargo-deb only warns when it does not find out the dependencies; `deb.sh` fails then.
+- On Windows the Python app's folders are in `%LOCALAPPDATA%\transcribe\transcribe`, not where
+  the crate `dirs` would put them (`app_folder` in `config.rs`).
 - After a live call, whisper.cpp's language detection also encodes only that little. Hence
   `Whisper::end_live` before anything else, and `live_language` instead of
   `detect_language` meanwhile.

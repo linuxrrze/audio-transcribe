@@ -1,0 +1,164 @@
+# The Rust version (rust/): tests and packages. The packages are tried on the systems they
+# are for, and can be downloaded from the workflow's page. Nothing is released here.
+name: Rust
+
+on:
+  push:
+    branches: [rust]
+  pull_request:
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: rust
+
+env:
+  RUST: "1.100.0"
+  # What the recordings for the check say, and words that even the smallest model gets
+  SPEECH: "Good morning everybody. Our next meeting is on Monday, and we will talk about the budget."
+  WORDS: "morning meeting Monday budget"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libfontconfig1-dev shellcheck xvfb libxkbcommon-x11-0
+          rustup toolchain install "$RUST" --profile minimal --component clippy
+          rustup default "$RUST"
+      - run: shellcheck packaging/*.sh packaging/*/*.sh packaging/linux/tx-gui
+      - run: cargo clippy --locked --release --all-targets -- -D warnings
+      - run: cargo test --locked --release
+      - run: cargo clippy --locked --release --all-targets --features gui -- -D warnings
+      - run: cargo test --locked --release --features gui
+      - name: The window's dialogs
+        run: |
+          cargo build --locked --release --features gui --example dialogs
+          SLINT_BACKEND=winit-software timeout 300 xvfb-run -a -s "-screen 0 1400x1000x24" target/release/examples/dialogs dialogs
+
+  deb:
+    # The oldest supported Ubuntu: the program needs the glibc it was built with, or a newer one
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # packaging/version.sh counts the commits
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libfontconfig1-dev dpkg-dev lintian espeak-ng
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          cargo install cargo-deb --locked --version 3.8.0
+      - run: packaging/linux/deb.sh deb
+      - run: dpkg-deb --info deb/*.deb
+      - run: lintian --fail-on error --info deb/*.deb
+      - name: A recording for the check
+        run: espeak-ng -v en-us -s 140 -w deb/speech.wav "$SPEECH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-deb
+          path: |
+            rust/deb/
+            rust/packaging/check.sh
+          if-no-files-found: error
+
+  # On systems that never saw the build tools: a library missing from the dependencies shows here
+  install:
+    needs: deb
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:trixie", "ubuntu:24.04", "ubuntu:26.04"]
+    container: ${{ matrix.image }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-deb
+      - name: Install
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./deb/transcribe_*.deb ca-certificates xvfb xauth
+      - name: Check
+        run: |
+          # shellcheck disable=SC2086
+          xvfb-run -a sh packaging/check.sh tx tx-gui deb/speech.wav $WORDS
+      - name: Remove
+        run: |
+          apt-get purge -y transcribe
+          if [ -e /usr/bin/tx ] || [ -e /usr/bin/tx-gui ]; then echo "::error::not all is removed"; exit 1; fi
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      # The scripts as they are in the repository
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - run: packaging/windows/zip.sh zip
+      - name: A recording for the check
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $voice.SetOutputToWaveFile("$pwd\speech.wav")
+          $voice.Speak($env:SPEECH)
+          $voice.Dispose()
+      - name: Check
+        run: |
+          7z x -y -bso0 -bsp0 -ounpacked zip/*.zip
+          folder=$(echo unpacked/*)
+          if grep -aqi vcruntime140 "$folder/tx.exe"; then echo "::error::needs the Visual C++ runtime"; exit 1; fi
+          # shellcheck disable=SC2086
+          SLINT_BACKEND=winit-software packaging/check.sh "$folder/tx.exe" "$folder/Transcribe.exe" speech.wav $WORDS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-windows
+          path: rust/zip/*.zip
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - run: packaging/macos/app.sh zip
+      - name: Check
+        run: |
+          say -o speech.wav --data-format=LEI16@22050 "$SPEECH"
+          ditto -x -k zip/*.zip unpacked
+          programs=unpacked/Transcribe.app/Contents/MacOS
+          # shellcheck disable=SC2086
+          SLINT_BACKEND=winit-software packaging/check.sh $programs/tx $programs/Transcribe speech.wav $WORDS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-macos
+          path: rust/zip/*.zip
+          if-no-files-found: error

@@ -62,9 +62,16 @@ fn on_app(action: impl FnOnce(&App) + Send + 'static) {
     });
 }
 
-pub fn run() -> Result<()> {
-    let app = App::new(Config::load()?)?;
+/// `smoke_test`: only for a moment, with settings of its own.
+pub fn run(smoke_test: bool) -> Result<()> {
+    let app = App::new(if smoke_test { Config::default() } else { Config::load()? })?;
+    if smoke_test {
+        slint::Timer::single_shot(std::time::Duration::from_secs(1), || drop(slint::quit_event_loop()));
+    }
     app.window.run()?;
+    if smoke_test {
+        println!("smoke test ok");
+    }
     app.end_live();
     Ok(())
 }
@@ -83,6 +90,9 @@ fn model<T: Clone + 'static>(rows: impl IntoIterator<Item = T>) -> ModelRc<T> {
 
 impl App {
     pub fn new(config: Config) -> Result<Rc<Self>> {
+        // The name of its .desktop file, by which Wayland finds the icon: not worth failing for
+        let _ = slint::BackendSelector::new().select();
+        let _ = slint::set_xdg_app_id("transcribe");
         let window = AppWindow::new()?;
         set_language(&config.ui.language);
         let first = config.file.as_ref().is_some_and(|f| !f.exists());

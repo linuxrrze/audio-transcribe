@@ -1,0 +1,3 @@
+#!/bin/sh
+# The desktop app
+exec tx gui "$@"

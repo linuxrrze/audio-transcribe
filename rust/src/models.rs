@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
 
-use crate::config::{Config, APP_NAME};
+use crate::config::{app_folder, Config};
 
 const WHISPER: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 const SHERPA: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
@@ -82,7 +82,8 @@ pub fn dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("TRANSCRIBE_MODELS_DIR").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
-    Ok(dirs::cache_dir().context("no cache folder")?.join(APP_NAME).join("models"))
+    let folder = app_folder(dirs::cache_dir())?;
+    Ok(if cfg!(windows) { folder.join("Cache") } else { folder }.join("models"))
 }
 
 /// The file of a Whisper model ("small"), or the ggml file itself.

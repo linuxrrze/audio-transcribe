@@ -2,13 +2,20 @@
 name = "transcribe"
 version = "0.2.0"
 edition = "2021"
-description = "Local transcription with speaker identification"
+description = "Local live audio transcription with speaker identification"
+repository = "https://github.com/linuxrrze/audio-transcribe"
 license = "AGPL-3.0-or-later"
 publish = false
 
 [[bin]]
 name = "tx"
 path = "src/main.rs"
+
+# The desktop app without the console window that `tx gui` has on Windows
+[[bin]]
+name = "tx-gui"
+path = "src/window.rs"
+required-features = ["gui"]
 
 [features]
 default = []
@@ -62,6 +69,9 @@ sys-locale = { version = "0.3", optional = true }
 [build-dependencies]
 slint-build = { version = "1.19", optional = true }
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
 png = "0.18"
 
@@ -80,3 +90,32 @@ required-features = ["gui"]
 # The native speech code is hopelessly slow without optimisation
 [profile.dev.package."*"]
 opt-level = 2
+
+# Made by packaging/linux/deb.sh
+[package.metadata.deb]
+maintainer = "Marcel Ritter <marcel+it+github@linux-ng.de>"
+copyright = "2026 Marcel Ritter"
+license-file = ["packaging/linux/copyright", "0"]
+# Beside what the program is linked with: the libraries it loads for its window
+depends = "$auto, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libegl1, libgl1"
+# pactl and parec: what the computer plays, and single applications
+recommends = "pulseaudio-utils, xdg-desktop-portal"
+conflicts = "transifex-client"
+section = "sound"
+priority = "optional"
+features = ["gui"]
+extended-description = """\
+Transcribe turns speech from microphones, system audio (calls) or audio files
+into text, entirely on this computer. It labels who spoke, recognises known
+people again across sessions by their voiceprints, and exports transcripts as
+text, Markdown, SRT/VTT subtitles or JSON.
+.
+It provides the tx command and the Transcribe desktop app (tx-gui). Speech
+models are downloaded on first use. Needs a processor with AVX2 on amd64."""
+assets = [
+    ["target/release/tx", "usr/bin/", "755"],
+    ["packaging/linux/tx-gui", "usr/bin/", "755"],
+    ["packaging/linux/transcribe.desktop", "usr/share/applications/", "644"],
+    ["assets/transcribe.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["target/package/THIRD-PARTY.txt", "usr/share/doc/transcribe/", "644"],
+]

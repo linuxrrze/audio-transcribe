@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Transcribe
+GenericName=Audio Transcription
+GenericName[de]=Audio-Transkription
+Comment=Transcribe speech locally and recognise speakers
+Comment[de]=Sprache lokal transkribieren und Sprecher erkennen
+Exec=tx-gui
+Icon=transcribe
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+Keywords=transcription;speech;whisper;speaker;diarization;
+StartupWMClass=transcribe

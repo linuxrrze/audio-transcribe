@@ -29,6 +29,17 @@ pub mod voiceprints;
 /// All processing is on 16 kHz mono.
 pub const SAMPLE_RATE: usize = 16_000;
 
+/// Packages of whisper.cpp are built for processors with these instructions (from about 2013
+/// on); without this check the program would just crash on others.
+pub fn check_processor() -> anyhow::Result<()> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let has = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") && is_x86_feature_detected!("bmi2");
+        anyhow::ensure!(has, "This computer's processor is too old for Transcribe: it has no AVX2.");
+    }
+    Ok(())
+}
+
 /// The samples between two times, as far as there are any.
 pub fn slice(audio: &[f32], t0: f64, t1: f64) -> &[f32] {
     let at = |t: f64| ((t.max(0.0) * SAMPLE_RATE as f64) as usize).min(audio.len());

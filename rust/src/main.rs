@@ -87,7 +87,11 @@ enum Command {
     },
     /// Open the desktop app
     #[cfg(feature = "gui")]
-    Gui,
+    Gui {
+        /// Only show the window for a moment, to see whether it can be
+        #[arg(long, hide = true)]
+        smoke_test: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -102,6 +106,12 @@ enum ModelsCommand {
 }
 
 fn main() -> Result<()> {
+    transcribe::check_processor()?;
+    // The app on macOS is this program under another name
+    #[cfg(all(feature = "gui", target_os = "macos"))]
+    if std::env::args_os().next().is_some_and(|name| Path::new(&name).ends_with("Transcribe")) {
+        return transcribe::gui::run(std::env::args().any(|arg| arg == "--smoke-test"));
+    }
     match Cli::parse().command {
         Command::Transcribe { file, model, lang, speakers, device, no_diarize, format, out, no_save_session } => {
             let mut config = Config::load()?;
@@ -142,7 +152,7 @@ fn main() -> Result<()> {
         }
         Command::Export { session, format, out } => emit(&Transcript::load(&store::transcript_path(&session))?, format, out.as_deref()),
         #[cfg(feature = "gui")]
-        Command::Gui => transcribe::gui::run(),
+        Command::Gui { smoke_test } => transcribe::gui::run(smoke_test),
     }
 }
 
