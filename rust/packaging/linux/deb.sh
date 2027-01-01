@@ -15,6 +15,13 @@ export GGML_NATIVE=OFF CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/portabl
 mkdir -p "$out" target/package
 python3 packaging/licenses.py target/package/THIRD-PARTY.txt
 cargo build --release --locked --features gui --bin tx
+cat > target/package/changelog <<END
+transcribe ($version) unstable; urgency=medium
+
+  * See https://github.com/linuxrrze/audio-transcribe/commits/rust.
+
+ -- $(sed -n 's/^maintainer = "\(.*\)"$/\1/p' Cargo.toml)  $(git log -1 --format=%cD)
+END
 deb=$out/transcribe_${version}_$(dpkg --print-architecture).deb
 cargo deb --locked --no-build --deb-version "$version" --output "$deb"
 # cargo-deb only warns when it cannot find out which libraries the program needs

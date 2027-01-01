@@ -64,7 +64,10 @@ jobs:
           cargo install cargo-deb --locked --version 3.8.0
       - run: packaging/linux/deb.sh deb
       - run: dpkg-deb --info deb/*.deb
-      - run: lintian --fail-on error --info deb/*.deb
+      - name: Lintian
+        run: |
+          # Errors also as annotations, which can be read without logging in
+          lintian --fail-on error --info deb/*.deb | tee lintian.txt || { sed -n 's/^E: /::error::/p' lintian.txt; exit 1; }
       - name: A recording for the check
         run: espeak-ng -v en-us -s 140 -w deb/speech.wav "$SPEECH"
       - uses: actions/upload-artifact@v4

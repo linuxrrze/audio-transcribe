@@ -1,0 +1,3 @@
+# The libraries for speech are built for this program and linked into it
+transcribe: embedded-library *
+transcribe: no-manual-page *

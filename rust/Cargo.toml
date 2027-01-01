@@ -100,6 +100,7 @@ license-file = ["packaging/linux/copyright", "0"]
 depends = "$auto, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libegl1, libgl1"
 # pactl and parec: what the computer plays, and single applications
 recommends = "pulseaudio-utils, xdg-desktop-portal"
+changelog = "target/package/changelog"
 conflicts = "transifex-client"
 section = "sound"
 priority = "optional"
@@ -118,4 +119,5 @@ assets = [
     ["packaging/linux/transcribe.desktop", "usr/share/applications/", "644"],
     ["assets/transcribe.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["target/package/THIRD-PARTY.txt", "usr/share/doc/transcribe/", "644"],
+    ["packaging/linux/lintian-overrides", "usr/share/lintian/overrides/transcribe", "644"],
 ]
