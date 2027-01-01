@@ -55,6 +55,7 @@ jobs:
           sudo apt-get install -y gnome-keyring dbus-daemon
           python3 -m venv venv
           venv/bin/pip install --quiet keyring
+          cargo build --locked --release --features gui --bin tx
           dbus-run-session -- sh -c 'printf "\n" | gnome-keyring-daemon --unlock --components=secrets > /dev/null && packaging/check-keyring.sh target/release/tx venv/bin/python'
 
   deb:
