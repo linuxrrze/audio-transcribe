@@ -25,6 +25,27 @@ pub struct Vocabulary {
 }
 
 impl Vocabulary {
+    /// One entry per line, or terms separated by commas; `wrong -> right` is a correction
+    /// and `#` starts a comment.
+    pub fn parse(text: &str) -> Self {
+        let mut out = Self::default();
+        for line in text.lines().map(|l| l.split('#').next().unwrap_or_default()) {
+            if let Some((wrong, right)) = line.split_once("->").map(|(a, b)| (a.trim(), b.trim())) {
+                if !wrong.is_empty() && !right.is_empty() {
+                    out.corrections.insert(wrong.into(), right.into());
+                }
+            } else {
+                out.terms.extend(line.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from));
+            }
+        }
+        out
+    }
+
+    pub fn to_text(&self) -> String {
+        let corrections = self.corrections.iter().map(|(wrong, right)| format!("{wrong} -> {right}"));
+        self.terms.iter().cloned().chain(corrections).collect::<Vec<_>>().join("\n")
+    }
+
     /// The terms and the targets of the corrections, as far as they fit.
     pub fn hints(&self) -> Option<String> {
         let (mut out, mut size): (Vec<&str>, usize) = (Vec::new(), 0);
@@ -81,6 +102,12 @@ impl Vocabulary {
 mod tests {
     use super::*;
     use crate::align::tests::word;
+
+    #[test]
+    fn the_text_form_is_read_and_written() {
+        let v = Vocabulary::parse("# cast\nJustus, Peter\nDSGVO # law\n\nFan Fress -> Fentriss\n-> x");
+        assert_eq!(v.to_text(), "Justus\nPeter\nDSGVO\nFan Fress -> Fentriss");
+    }
 
     #[test]
     fn corrections_span_words_and_keep_punctuation() {

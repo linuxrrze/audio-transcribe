@@ -1,0 +1,889 @@
+// What opens over the window.
+
+import { LineEdit, TextEdit, CheckBox, ComboBox, SpinBox, Slider, TabWidget, ListView, ScrollView } from "std-widgets.slint";
+import { Theme, Card, TextButton } from "theme.slint";
+
+export enum Dialog { none, name, join, line, count, people, settings, setup }
+
+export struct SpeakerRow {
+    id: string,
+    voice: int,
+    // empty: nobody has named them
+    name: string,
+    // of the speech, in percent
+    share: int,
+    suggestion: string,
+}
+
+export struct PersonRow {
+    id: int,
+    name: string,
+    voiceprints: int,
+    // the day they agreed, or empty
+    consent: string,
+}
+
+export struct Settings {
+    model: string,
+    device: string,
+    languages: string,
+    beam-size: int,
+    cpu-threads: int,
+    style-prompt: bool,
+    vocabulary: string,
+    threshold: float,
+    resegment: bool,
+    silhouette: bool,
+    num-threads: int,
+    identify: bool,
+    store: bool,
+    high: float,
+    low: float,
+    margin: float,
+    most: int,
+    // "auto", "en" or "de"
+    language: string,
+    sessions-dir: string,
+    keep-audio: bool,
+}
+
+export global Names {
+    pure public function of(name: string, voice: int) -> string {
+        name == "" ? @tr("Speaker {}", voice) : name
+    }
+    out property <string> someone-new: @tr("Someone new…");
+}
+
+component Hint inherits Text {
+    color: Theme.muted;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component Modal inherits Rectangle {
+    in property <string> title;
+    in property <length> card-width: 440px;
+    in property <string> error;
+    callback close();
+    background: #00000080;
+    forward-focus: scope;
+    // The window below must not react
+    TouchArea {
+        scroll-event(event) => {
+            accept
+        }
+    }
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+        Card {
+            width: root.card-width;
+            height: content.preferred-height;
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                if root.error != "": Text {
+                    text: root.error;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+                @children
+            }
+        }
+    }
+}
+
+// Cancel, and what the dialog is for
+component Answer inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> cancel: @tr("Cancel");
+    in property <bool> enabled: true;
+    callback close();
+    callback done();
+    alignment: end;
+    spacing: 8px;
+    TextButton {
+        text: root.cancel;
+        clicked => {
+            root.close();
+        }
+    }
+    TextButton {
+        text: root.text;
+        primary: true;
+        enabled: root.enabled;
+        clicked => {
+            root.done();
+        }
+    }
+}
+
+// Asks who a speaker is
+export component NameDialog inherits Modal {
+    in property <SpeakerRow> speaker;
+    in property <bool> may-learn;
+    callback done(name: string, learn: bool);
+    property <bool> complete: input.text != "" && (!learn.checked || consent.checked);
+    title: @tr("Who is {}?", Names.of(root.speaker.name, root.speaker.voice));
+    init => {
+        input.focus();
+    }
+    input := LineEdit {
+        placeholder-text: @tr("Name");
+        text: root.speaker.suggestion != "" ? root.speaker.suggestion : root.speaker.name;
+        accepted => {
+            if (root.complete) {
+                root.done(self.text, learn.checked);
+            }
+        }
+    }
+    learn := CheckBox {
+        text: @tr("Recognise this voice in future");
+        checked: root.may-learn;
+        enabled: root.may-learn;
+    }
+    consent := CheckBox {
+        text: @tr("The person agreed to storing their voiceprint");
+        enabled: learn.checked;
+    }
+    Hint {
+        text: root.may-learn
+            ? @tr("Voiceprints are biometric data. They stay on this computer and can be deleted under “People…”.")
+            : @tr("Storing voiceprints is turned off in the settings.");
+    }
+    Answer {
+        text: @tr("Save");
+        enabled: root.complete;
+        close => {
+            root.close();
+        }
+        done => {
+            root.done(input.text, learn.checked);
+        }
+    }
+}
+
+// Two speakers who are one person
+export component JoinDialog inherits Modal {
+    in property <SpeakerRow> speaker;
+    in property <[string]> others;
+    callback done(other: int);
+    title: @tr("{} is the same person as", Names.of(root.speaker.name, root.speaker.voice));
+    init => {
+        self.focus();
+    }
+    other := ComboBox {
+        model: root.others;
+    }
+    Hint {
+        text: @tr("All lines go to the speaker chosen here.");
+    }
+    Answer {
+        text: @tr("Join");
+        close => {
+            root.close();
+        }
+        done => {
+            root.done(other.current-index);
+        }
+    }
+}
+
+// The text of a line
+export component LineDialog inherits Modal {
+    in property <string> text;
+    callback done(text: string);
+    title: @tr("Edit line");
+    card-width: 560px;
+    init => {
+        input.focus();
+    }
+    input := TextEdit {
+        height: 160px;
+        text: root.text;
+        font-size: 14px;
+    }
+    Hint {
+        text: @tr("Start a new line where the speaker changes: it becomes a line of its own. Without any text the line is deleted.");
+    }
+    Answer {
+        text: @tr("Save");
+        close => {
+            root.close();
+        }
+        done => {
+            root.done(input.text);
+        }
+    }
+}
+
+// How many people speak, before transcribing
+export component CountDialog inherits Modal {
+    in property <string> file;
+    // a session that has a transcript already
+    in property <bool> again;
+    callback done(speakers: int);
+    title: root.again ? @tr("Transcribe again") : @tr("Transcribe file");
+    init => {
+        self.focus();
+    }
+    Text {
+        text: root.file;
+        color: Theme.text;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: @tr("Number of speakers (0: find out)");
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        count := SpinBox {
+            width: 110px;
+            maximum: 20;
+        }
+    }
+    Hint {
+        text: root.again
+            ? @tr("Uses the model and languages of the settings. Names of speakers stay, corrected text does not; the old transcript is kept in the session's folder “versions”.")
+            : @tr("If you know how many people speak, say so: it gives the most reliable speakers. Model and languages are in the settings.");
+    }
+    Answer {
+        text: @tr("Transcribe");
+        close => {
+            root.close();
+        }
+        done => {
+            root.done(count.value);
+        }
+    }
+}
+
+// Asks by itself: the first click changes the question
+component SureButton inherits TextButton {
+    in property <string> action;
+    property <bool> armed;
+    callback sure();
+    small: true;
+    text: root.armed ? @tr("Really?") : root.action;
+    primary: root.armed;
+    clicked => {
+        if (root.armed) {
+            root.armed = false;
+            root.sure();
+        } else {
+            root.armed = true;
+        }
+    }
+}
+
+export component PeopleDialog inherits Modal {
+    in property <[PersonRow]> people;
+    in property <[string]> names;
+    // voiceprints may be stored, and the models are there
+    in property <bool> may-learn;
+    in property <bool> busy;
+    in-out property <int> current: -1;
+    callback rename(id: int, name: string);
+    callback merge(keep: int, drop: int);
+    callback consent(id: int, given: bool);
+    callback delete(id: int);
+    callback learn(name: string, consent: bool);
+    property <bool> chosen: root.current >= 0 && root.current < root.people.length;
+    title: @tr("People");
+    card-width: 620px;
+    init => {
+        self.focus();
+    }
+    Hint {
+        text: @tr("People whose voices are recognised. Voiceprints are biometric data: they stay on this computer and need the person's consent.");
+    }
+    Rectangle {
+        height: clamp(root.height - 500px, 60px, 190px);
+        border-width: 1px;
+        border-radius: 7px;
+        border-color: Theme.border;
+        if root.people.length == 0: Text {
+            text: @tr("Nobody yet. Name a speaker, or add someone below.");
+            color: Theme.muted;
+        }
+        ListView {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            for person[i] in root.people: Rectangle {
+                height: 32px;
+                border-radius: 5px;
+                background: i == root.current ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: person.name;
+                accessible-item-selected: i == root.current;
+                accessible-action-default => {
+                    root.current = i;
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 12px;
+                    Text {
+                        text: person.name;
+                        color: Theme.text;
+                        font-weight: 600;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        width: 130px;
+                        text: @tr("{n} voiceprint" | "{n} voiceprints" % person.voiceprints);
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 170px;
+                        text: person.consent == "" ? @tr("no consent") : @tr("agreed on {}", person.consent);
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+                touch := TouchArea {
+                    clicked => {
+                        root.current = i;
+                    }
+                }
+            }
+        }
+    }
+    // Anew for each person, so that nothing entered for one is left for another
+    for person[i] in root.people: VerticalLayout {
+        visible: i == root.current;
+        height: i == root.current ? self.preferred-height : 0px;
+        padding-bottom: i == root.current ? 0px : -12px;
+        spacing: 8px;
+        if i == root.current: HorizontalLayout {
+            spacing: 8px;
+            name := LineEdit {
+                text: person.name;
+                enabled: !root.busy;
+            }
+            TextButton {
+                text: @tr("Rename");
+                enabled: !root.busy && name.text != "" && name.text != person.name;
+                clicked => {
+                    root.rename(person.id, name.text);
+                }
+            }
+        }
+        if i == root.current && root.people.length > 1: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Same person as");
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            other := ComboBox {
+                horizontal-stretch: 1;
+                model: root.names;
+                current-index: i == 0 ? 1 : 0;
+                enabled: !root.busy;
+            }
+            SureButton {
+                small: false;
+                action: @tr("Join");
+                enabled: !root.busy && other.current-index != i;
+                sure => {
+                    root.merge(root.people[other.current-index].id, person.id);
+                }
+            }
+        }
+        if i == root.current: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            TextButton {
+                small: true;
+                text: @tr("Learn from a recording…");
+                enabled: !root.busy && root.may-learn && person.consent != "";
+                clicked => {
+                    root.learn(person.name, false);
+                }
+            }
+            if person.consent == "": TextButton {
+                small: true;
+                text: @tr("The person agreed");
+                enabled: !root.busy;
+                clicked => {
+                    root.consent(person.id, true);
+                }
+            }
+            if person.consent != "": SureButton {
+                action: @tr("Withdraw consent, delete voiceprints");
+                enabled: !root.busy;
+                sure => {
+                    root.consent(person.id, false);
+                }
+            }
+            SureButton {
+                action: @tr("Delete person");
+                enabled: !root.busy;
+                sure => {
+                    root.delete(person.id);
+                }
+            }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.border;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        new-name := LineEdit {
+            placeholder-text: @tr("Name of someone new");
+            enabled: root.may-learn && !root.busy;
+        }
+        TextButton {
+            text: @tr("Learn from a recording…");
+            enabled: root.may-learn && !root.busy && new-name.text != "" && agreed.checked;
+            clicked => {
+                root.learn(new-name.text, true);
+            }
+        }
+    }
+    agreed := CheckBox {
+        text: @tr("The person agreed to storing their voiceprint");
+        enabled: root.may-learn && !root.busy;
+    }
+    Hint {
+        text: root.may-learn ? @tr("The recording must have only this person speaking, for 3 seconds or more.") : @tr("Learning voices needs the models, and voiceprints turned on in the settings.");
+    }
+    HorizontalLayout {
+        alignment: end;
+        TextButton {
+            text: @tr("Close");
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
+component Setting inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 12px;
+    Text {
+        width: 210px;
+        text: root.label;
+        color: Theme.text;
+        font-size: 13px;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+component Share inherits HorizontalLayout {
+    in-out property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    spacing: 12px;
+    Slider {
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: 0.01;
+        value <=> root.value;
+    }
+    Text {
+        width: 34px;
+        text: round(root.value * 100) / 100;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+}
+
+component Page inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+    alignment: start;
+}
+
+component Language inherits ComboBox {
+    in-out property <string> code;
+    model: [@tr("Automatic (system language)"), "English", "Deutsch"];
+    current-index: root.code == "en" ? 1 : root.code == "de" ? 2 : 0;
+    selected => {
+        root.code = self.current-index == 1 ? "en" : self.current-index == 2 ? "de" : "auto";
+    }
+}
+
+export component SettingsDialog inherits Modal {
+    in-out property <Settings> settings;
+    in property <[string]> models;
+    in property <string> saved-in;
+    callback browse();
+    callback save();
+    title: @tr("Settings");
+    card-width: 680px;
+    init => {
+        self.focus();
+    }
+    TabWidget {
+        height: clamp(root.height - 190px, 340px, 410px);
+        Tab {
+            title: @tr("Speech");
+            Page {
+                Setting {
+                    label: @tr("Whisper model");
+                    ComboBox {
+                        model: root.models;
+                        current-value: root.settings.model;
+                        selected(value) => {
+                            root.settings.model = value;
+                        }
+                    }
+                }
+                Setting {
+                    label: @tr("Compute on");
+                    ComboBox {
+                        model: [@tr("Graphics card if possible"), @tr("Processor")];
+                        current-index: root.settings.device == "cpu" ? 1 : 0;
+                        selected => {
+                            root.settings.device = self.current-index == 1 ? "cpu" : "auto";
+                        }
+                    }
+                }
+                Setting {
+                    label: @tr("Spoken languages, such as de,en");
+                    LineEdit {
+                        text: root.settings.languages;
+                        edited(text) => {
+                            root.settings.languages = text;
+                        }
+                    }
+                }
+                Setting {
+                    label: @tr("Beam size");
+                    SpinBox {
+                        minimum: 1;
+                        maximum: 10;
+                        value: root.settings.beam-size;
+                        edited(value) => {
+                            root.settings.beam-size = value;
+                        }
+                    }
+                }
+                Setting {
+                    label: @tr("Threads (0: automatic)");
+                    SpinBox {
+                        maximum: 64;
+                        value: root.settings.cpu-threads;
+                        edited(value) => {
+                            root.settings.cpu-threads = value;
+                        }
+                    }
+                }
+                CheckBox {
+                    text: @tr("Example prompt: keeps punctuation and capitals (recommended)");
+                    checked: root.settings.style-prompt;
+                    toggled => {
+                        root.settings.style-prompt = self.checked;
+                    }
+                }
+            }
+        }
+        Tab {
+            title: @tr("Vocabulary");
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Hint {
+                    text: @tr("Names, acronyms and jargon to recognise, one per line, the important ones first. “wrong -> right” corrects a word that is still misheard. # starts a comment, which is not kept.");
+                }
+                TextEdit {
+                    text: root.settings.vocabulary;
+                    edited(text) => {
+                        root.settings.vocabulary = text;
+                    }
+                }
+            }
+        }
+        Tab {
+            title: @tr("Speakers");
+            Page {
+                Setting {
+                    label: @tr("Speaker threshold (lower finds more)");
+                    Share {
+                        minimum: 0.05;
+                        maximum: 0.95;
+                        value <=> root.settings.threshold;
+                    }
+                }
+                CheckBox {
+                    text: @tr("Second pass over sentences (recommended)");
+                    checked: root.settings.resegment;
+                    toggled => {
+                        root.settings.resegment = self.checked;
+                    }
+                }
+                Setting {
+                    label: @tr("Number of speakers");
+                    ComboBox {
+                        model: [@tr("Estimate (may split a person)"), @tr("Silhouette (distinct voices, meetings)")];
+                        current-index: root.settings.silhouette ? 1 : 0;
+                        selected => {
+                            root.settings.silhouette = self.current-index == 1;
+                        }
+                    }
+                }
+                Setting {
+                    label: @tr("Threads (0: automatic)");
+                    SpinBox {
+                        maximum: 64;
+                        value: root.settings.num-threads;
+                        edited(value) => {
+                            root.settings.num-threads = value;
+                        }
+                    }
+                }
+            }
+        }
+        Tab {
+            title: @tr("Voiceprints");
+            Page {
+                CheckBox {
+                    text: @tr("Recognise known people");
+                    checked: root.settings.identify;
+                    toggled => {
+                        root.settings.identify = self.checked;
+                    }
+                }
+                CheckBox {
+                    text: @tr("Store voiceprints (needed to learn voices)");
+                    checked: root.settings.store;
+                    toggled => {
+                        root.settings.store = self.checked;
+                    }
+                }
+                Setting {
+                    label: @tr("Name by itself from similarity");
+                    Share {
+                        minimum: 0.2;
+                        maximum: 0.99;
+                        value <=> root.settings.high;
+                    }
+                }
+                Setting {
+                    label: @tr("Ask “Is this …?” from");
+                    Share {
+                        minimum: 0.2;
+                        maximum: 0.99;
+                        value <=> root.settings.low;
+                    }
+                }
+                Setting {
+                    label: @tr("Lead over the next person");
+                    Share {
+                        maximum: 0.5;
+                        value <=> root.settings.margin;
+                    }
+                }
+                Setting {
+                    label: @tr("Voiceprints per person");
+                    SpinBox {
+                        minimum: 1;
+                        maximum: 200;
+                        value: root.settings.most;
+                        edited(value) => {
+                            root.settings.most = value;
+                        }
+                    }
+                }
+            }
+        }
+        Tab {
+            title: @tr("General");
+            Page {
+                Setting {
+                    label: @tr("Language of this app");
+                    Language {
+                        code <=> root.settings.language;
+                    }
+                }
+                Setting {
+                    label: @tr("Sessions folder");
+                    LineEdit {
+                        text <=> root.settings.sessions-dir;
+                        placeholder-text: @tr("standard");
+                    }
+                    TextButton {
+                        text: @tr("Browse…");
+                        clicked => {
+                            root.browse();
+                        }
+                    }
+                }
+                CheckBox {
+                    text: @tr("Keep the audio of transcribed files in the session");
+                    checked: root.settings.keep-audio;
+                    toggled => {
+                        root.settings.keep-audio = self.checked;
+                    }
+                }
+            }
+        }
+    }
+    Hint {
+        text: @tr("Saved in {}, also for the Python app", root.saved-in);
+    }
+    Answer {
+        text: @tr("Save");
+        close => {
+            root.close();
+        }
+        done => {
+            root.save();
+        }
+    }
+}
+
+component Choice inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> chosen;
+    callback choose();
+    height: 56px;
+    border-width: root.chosen ? 2px : 1px;
+    border-radius: 7px;
+    border-color: root.chosen ? Theme.accent : Theme.border;
+    background: root.chosen ? Theme.selection : touch.has-hover ? Theme.hover : Theme.surface;
+    accessible-role: radio-button;
+    accessible-label: root.title;
+    accessible-checked: root.chosen;
+    accessible-action-default => {
+        root.choose();
+    }
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Text {
+            text: root.detail;
+            color: Theme.muted;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.choose();
+        }
+    }
+}
+
+// The first start
+export component SetupDialog inherits Modal {
+    in-out property <Settings> settings;
+    in property <int> cores;
+    in property <string> recommended;
+    // of base, small and large-v3-turbo with the other models
+    in property <[string]> sizes;
+    callback save();
+    title: @tr("Set up Transcribe");
+    card-width: 600px;
+    init => {
+        self.focus();
+    }
+    pure function about(model: string, size: string) -> string {
+        size + (model == root.recommended ? " · " + @tr("recommended for this computer ({} processor cores)", root.cores) : "")
+    }
+    Hint {
+        text: @tr("Everything runs on this computer. Choose a model for speech recognition; all of this can be changed later in the settings.");
+    }
+    Choice {
+        title: @tr("Fast: base");
+        detail: root.about("base", root.sizes[0]);
+        chosen: root.settings.model == "base";
+        choose => {
+            root.settings.model = "base";
+        }
+    }
+    Choice {
+        title: @tr("Balanced: small");
+        detail: root.about("small", root.sizes[1]);
+        chosen: root.settings.model == "small";
+        choose => {
+            root.settings.model = "small";
+        }
+    }
+    Choice {
+        title: @tr("Accurate, but slow without a graphics card: large-v3-turbo");
+        detail: root.about("large-v3-turbo", root.sizes[2]);
+        chosen: root.settings.model == "large-v3-turbo";
+        choose => {
+            root.settings.model = "large-v3-turbo";
+        }
+    }
+    Setting {
+        label: @tr("Spoken languages");
+        ComboBox {
+            model: [@tr("German and English"), @tr("German only"), @tr("English only")];
+            current-index: root.settings.languages == "de" ? 1 : root.settings.languages == "en" ? 2 : 0;
+            selected => {
+                root.settings.languages = self.current-index == 1 ? "de" : self.current-index == 2 ? "en" : "de,en";
+            }
+        }
+    }
+    Setting {
+        label: @tr("Language of this app");
+        Language {
+            code <=> root.settings.language;
+        }
+    }
+    CheckBox {
+        text: @tr("Recognise people whose voice was learnt before");
+        checked: root.settings.identify;
+        toggled => {
+            root.settings.identify = self.checked;
+        }
+    }
+    CheckBox {
+        text: @tr("Store voiceprints when I name a speaker and the person agreed");
+        checked: root.settings.store;
+        toggled => {
+            root.settings.store = self.checked;
+        }
+    }
+    Answer {
+        text: @tr("Save and download");
+        cancel: @tr("Later");
+        close => {
+            root.close();
+        }
+        done => {
+            root.save();
+        }
+    }
+}

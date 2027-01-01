@@ -120,10 +120,71 @@ impl Transcript {
         self.speakers.retain(|s| s.id != drop);
     }
 
+    /// Speakers who talk when one of `old` did get that one's id and name. Others get new ids.
+    pub fn take_speakers_of(&mut self, old: &Transcript) {
+        let mut shared: Vec<(f64, &str, &str)> = Vec::new();
+        for new in &self.speakers {
+            for before in &old.speakers {
+                let spans = |t: &'_ Transcript, id: &str| t.segments.iter().filter(|s| s.speaker_id.as_deref() == Some(id)).map(|s| (s.t0, s.t1)).collect::<Vec<_>>();
+                let theirs = spans(old, &before.id);
+                let both = spans(self, &new.id).iter().flat_map(|a| theirs.iter().map(move |b| (a.1.min(b.1) - a.0.max(b.0)).max(0.0))).sum::<f64>();
+                if both > 0.0 {
+                    shared.push((both, &new.id, &before.id));
+                }
+            }
+        }
+        shared.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut ids: Vec<(String, String)> = Vec::new();
+        for (_, new, before) in shared {
+            if !ids.iter().any(|i| i.0 == new || i.1 == before) {
+                ids.push((new.into(), before.into()));
+            }
+        }
+        for new in &self.speakers {
+            if !ids.iter().any(|i| i.0 == new.id) {
+                let id = crate::editing::free_speaker(old.speakers.iter().map(|s| s.id.as_str()).chain(ids.iter().map(|i| i.1.as_str())));
+                ids.push((new.id.clone(), id));
+            }
+        }
+        let renamed = |id: &str| ids.iter().find(|i| i.0 == id).map(|i| i.1.clone());
+        for segment in &mut self.segments {
+            segment.speaker_id = segment.speaker_id.as_deref().and_then(renamed);
+            segment.words.iter_mut().for_each(|w| w.speaker_id = w.speaker_id.as_deref().and_then(renamed));
+        }
+        for speaker in &mut self.speakers {
+            speaker.id = renamed(&speaker.id).expect("all have an id");
+            match old.speakers.iter().find(|s| s.id == speaker.id) {
+                Some(before) => *speaker = Speaker { suggestion: None, score: None, ..before.clone() },
+                None => speaker.label = format!("Speaker {}", speaker.id.trim_start_matches('S')),
+            }
+        }
+        self.speakers.sort_by_key(|s| s.id.trim_start_matches('S').parse::<u32>().unwrap_or(u32::MAX));
+    }
+
     pub fn speaker_label(&self, id: &str) -> String {
         match self.speakers.iter().find(|s| s.id == id) {
             Some(speaker) => speaker.label.clone(),
             None => format!("Speaker {}", id.trim_start_matches('S')),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speakers_keep_their_names_in_a_new_transcript() {
+        let of = |spans: &[(f64, f64, &str)], speakers: &[(&str, &str)]| {
+            let segments = spans.iter().map(|(t0, t1, id)| Segment { t0: *t0, t1: *t1, words: Vec::new(), speaker_id: Some(id.to_string()), lang: None, channel_id: "default".into(), id: String::new() });
+            let speakers = speakers.iter().map(|(id, label)| Speaker { id: id.to_string(), label: label.to_string(), person_id: None, confirmed: true, suggestion: None, score: None });
+            Transcript::new(segments.collect(), speakers.collect(), Default::default())
+        };
+        let old = of(&[(0.0, 5.0, "S1"), (5.0, 9.0, "S2")], &[("S1", "Anna"), ("S2", "Ben")]);
+        // found in another order, and one more
+        let mut new = of(&[(0.0, 1.0, "S3"), (1.0, 5.2, "S2"), (5.2, 9.0, "S1")], &[("S1", "Speaker 1"), ("S2", "Speaker 2"), ("S3", "Speaker 3")]);
+        new.take_speakers_of(&old);
+        assert_eq!(new.segments.iter().map(|s| s.speaker_id.as_deref().unwrap()).collect::<Vec<_>>(), ["S3", "S1", "S2"]);
+        assert_eq!(new.speakers.iter().map(|s| (s.id.as_str(), s.label.as_str())).collect::<Vec<_>>(), [("S1", "Anna"), ("S2", "Ben"), ("S3", "Speaker 3")]);
     }
 }

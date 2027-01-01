@@ -1,21 +1,24 @@
 //! The window: the sessions, their transcripts, and transcribing a file.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use anyhow::{bail, ensure, Result};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::config::Config;
-use crate::export::clock;
+use crate::editing;
+use crate::export::{clock, Format};
 use crate::identity;
 use crate::model::Transcript;
 use crate::models;
-use crate::pipeline::Stage;
+use crate::pipeline::{self, Stage};
+use crate::player::{Player, Recording};
 use crate::store;
+use crate::vocabulary::Vocabulary;
 use crate::voiceprints::Voiceprints;
 
 slint::include_modules!();
@@ -26,9 +29,19 @@ const LEARNING: i32 = 6;
 
 pub struct App {
     pub window: AppWindow,
-    config: Config,
+    config: RefCell<Config>,
     sessions: RefCell<Vec<PathBuf>>,
     cancel: Arc<AtomicBool>,
+    /// When the lines are said
+    spans: RefCell<Vec<(f64, f64)>>,
+    /// The line that was last clicked on, and the one that is edited
+    clicked: Cell<usize>,
+    edited_line: RefCell<String>,
+    /// The file that waits for the number of speakers
+    pending: RefCell<Option<PathBuf>>,
+    /// Of the open session, once it was played
+    player: RefCell<Option<Player>>,
+    clock: slint::Timer,
 }
 
 thread_local! {
@@ -50,64 +63,137 @@ pub fn run() -> Result<()> {
     Ok(App::new(Config::load()?)?.window.run()?)
 }
 
+/// "auto": the system's language.
+fn set_language(language: &str) {
+    let system = || sys_locale::get_locale().unwrap_or_default();
+    let german = language == "de" || (language == "auto" && system().starts_with("de"));
+    // Fails only for languages that are not there
+    let _ = slint::select_bundled_translation(if german { "de" } else { "en" });
+}
+
+fn model<T: Clone + 'static>(rows: impl IntoIterator<Item = T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from_iter(rows))
+}
+
 impl App {
     pub fn new(config: Config) -> Result<Rc<Self>> {
-        let app = Rc::new(Self { window: AppWindow::new()?, config, sessions: RefCell::default(), cancel: Arc::default() });
+        let window = AppWindow::new()?;
+        set_language(&config.ui.language);
+        let first = config.file.as_ref().is_some_and(|f| !f.exists());
+        let app = Rc::new(Self {
+            window,
+            config: RefCell::new(config),
+            sessions: RefCell::default(),
+            cancel: Arc::default(),
+            spans: RefCell::default(),
+            clicked: Cell::default(),
+            edited_line: RefCell::default(),
+            pending: RefCell::default(),
+            player: RefCell::default(),
+            clock: slint::Timer::default(),
+        });
         APP.with(|a| *a.borrow_mut() = Rc::downgrade(&app));
-        let handler = |action: fn(&App)| {
-            let app = Rc::downgrade(&app);
-            move || {
-                if let Some(app) = app.upgrade() {
-                    action(&app);
-                }
-            }
-        };
-        app.window.on_transcribe_file(handler(App::choose_file));
-        app.window.on_download(handler(App::download));
-        app.window.on_dismiss_error(handler(|app| app.window.set_error("".into())));
-        app.window.on_cancel(handler(|app| {
+        app.connect();
+        app.settings_changed()?;
+        if first {
+            app.open_setup();
+        }
+        Ok(app)
+    }
+
+    fn connect(self: &Rc<Self>) {
+        let w = &self.window;
+        // Calls a method with what the window passes
+        macro_rules! on {
+            ($event:ident, |$app:ident $(, $arg:ident)*| $action:expr) => {{
+                let weak = Rc::downgrade(self);
+                w.$event(move |$($arg),*| {
+                    if let Some($app) = weak.upgrade() {
+                        $action;
+                    }
+                });
+            }};
+        }
+        on!(on_transcribe_file, |app| app.choose_file());
+        on!(on_download, |app| app.download());
+        on!(on_dismiss_error, |app| app.window.set_error("".into()));
+        on!(on_cancel, |app| {
             app.cancel.store(true, Ordering::Relaxed);
             app.window.set_cancelling(true);
-        }));
-        let weak = Rc::downgrade(&app);
-        app.window.on_select(move |i| {
-            if let Some(app) = weak.upgrade() {
-                app.show(i as usize);
-            }
         });
-        app.window.set_may_learn(identity::may_store(&app.config.speakers).is_ok());
-        let weak = Rc::downgrade(&app);
-        app.window.on_name_speaker(move |id, name, learn| {
-            if let Some(app) = weak.upgrade() {
-                app.name_speaker(id.into(), name.into(), learn, learn);
-            }
-        });
-        let weak = Rc::downgrade(&app);
-        app.window.on_answer(move |id, name, yes| {
-            let Some(app) = weak.upgrade() else { return };
+        on!(on_select, |app, i| app.show(i as usize));
+        on!(on_name_speaker, |app, id, name, learn| app.name_speaker(id.into(), name.into(), learn, learn));
+        on!(on_answer, |app, id, name, yes| {
             if yes {
                 // Known people agreed when their voice was first stored
                 app.name_speaker(id.into(), name.into(), app.window.get_may_learn(), false);
             } else if let Some(dir) = app.session() {
-                app.edited(identity::decline_suggestion(&dir, &id).err().map(|e| format!("{e:#}")));
+                app.edited(identity::decline_suggestion(&dir, &id).err());
             }
         });
-        app.refresh()?;
-        app.find_missing()?;
-        Ok(app)
+        on!(on_open_join, |app, i| app.open_join(i));
+        on!(on_join, |app, other| app.join(other));
+        on!(on_select_line, |app, i, add, range| app.select_line(i as usize, add, range));
+        on!(on_clear_selection, |app| app.mark_lines(|_, _| false));
+        on!(on_assign, |app, speaker, name| app.assign(speaker as usize, &name));
+        on!(on_open_line, |app, i| app.open_line(i));
+        on!(on_set_text, |app, text| {
+            let line = app.edited_line.borrow().clone();
+            app.edit(|t| editing::set_text(t, &line, &text));
+        });
+        on!(on_open_again, |app| app.open_again());
+        on!(on_start_transcription, |app, n| {
+            let speakers = usize::try_from(n).ok().filter(|n| *n > 0);
+            let file = app.pending.borrow_mut().take();
+            match file {
+                Some(file) => app.transcribe(file, speakers),
+                None => app.transcribe_again(speakers),
+            }
+        });
+        on!(on_export, |app, format| app.choose_export(&format));
+        on!(on_play, |app| app.play());
+        on!(on_play_from, |app, i| app.play_from(i as usize));
+        on!(on_seek, |app, seconds| app.seek(f64::from(seconds)));
+        on!(on_open_people, |app| {
+            app.window.set_person(-1);
+            app.window.set_dialog(Dialog::People);
+            app.people(|_| Ok(()));
+        });
+        on!(on_rename_person, |app, id, name| app.people(|db| db.rename(id.into(), &name)));
+        on!(on_merge_people, |app, keep, drop| app.people(|db| db.merge(keep.into(), drop.into())));
+        on!(on_set_consent, |app, id, given| app.people(|db| db.set_consent(id.into(), given)));
+        on!(on_delete_person, |app, id| app.people(|db| db.delete(id.into())));
+        on!(on_learn_from_file, |app, name, consent| {
+            app.ask(app.file_dialog().pick_file(), move |app, file| app.learn_from_file(file, name.into(), consent));
+        });
+        on!(on_open_settings, |app| {
+            app.offer_settings();
+            app.window.set_dialog(Dialog::Settings);
+        });
+        on!(on_browse_sessions, |app| {
+            app.ask(app.file_dialog().pick_folder(), |app, folder| {
+                let settings = Settings { sessions_dir: folder.to_string_lossy().into_owned().into(), ..app.window.get_settings() };
+                app.window.set_settings(settings);
+            });
+        });
+        on!(on_save_settings, |app| app.save_settings());
+        on!(on_finish_setup, |app| {
+            if app.save_settings() && app.window.get_missing() != "" {
+                app.download();
+            }
+        });
     }
 
     fn refresh(&self) -> Result<()> {
-        let sessions = store::list(&self.config.sessions_dir()?);
-        let rows: Vec<SessionRow> = sessions.iter().map(|dir| row(dir)).collect();
-        *self.sessions.borrow_mut() = sessions;
-        self.window.set_sessions(ModelRc::new(VecModel::from(rows)));
+        let sessions: Vec<_> = store::list(&self.config.borrow().sessions_dir()?).iter().filter_map(|dir| store::info(dir)).collect();
+        self.window.set_sessions(model(sessions.iter().map(row)));
+        *self.sessions.borrow_mut() = sessions.into_iter().map(|s| s.path).collect();
         Ok(())
     }
 
     /// Without its models the window offers their download.
     fn find_missing(&self) -> Result<Vec<String>> {
-        let missing = models::missing(&self.config, true)?;
+        let missing = models::missing(&self.config.borrow(), true)?;
         self.window.set_missing(missing.join(", ").into());
         self.window.set_missing_size(models::total_size(&missing).unwrap_or_default().into());
         Ok(missing)
@@ -116,18 +202,36 @@ impl App {
     /// Opens the session at this place in the list.
     pub fn show(&self, index: usize) {
         let Some(dir) = self.sessions.borrow().get(index).cloned() else { return };
-        match Transcript::load(&store::transcript_path(&dir)) {
+        match store::load_numbered(&store::transcript_path(&dir)) {
             Ok(transcript) => {
                 let w = &self.window;
+                if w.get_current() != index as i32 {
+                    self.pause();
+                    *self.player.borrow_mut() = None;
+                    w.set_loading_audio(false);
+                    w.set_position(0.0);
+                }
                 w.set_heading(store::title(&transcript, &dir).into());
                 let duration = transcript.meta.get("duration_s").and_then(|d| d.as_f64());
-                w.set_length(clock(duration.or(transcript.segments.last().map(|s| s.t1)).unwrap_or_default()).into());
-                w.set_speakers(ModelRc::new(VecModel::from(speakers(&transcript))));
-                w.set_lines(ModelRc::new(VecModel::from(lines(&transcript))));
+                let duration = duration.or(transcript.segments.last().map(|s| s.t1)).unwrap_or_default();
+                w.set_length(clock(duration).into());
+                w.set_seconds(duration as f32);
+                let names = w.global::<Names>();
+                let speakers = speakers(&transcript);
+                w.set_assignable(model(speakers.iter().map(|s| names.invoke_of(s.name.clone(), s.voice)).chain([names.get_someone_new()])));
+                w.set_speakers(model(speakers));
+                w.set_lines(model(lines(&transcript)));
+                w.set_selected_lines(0);
+                *self.spans.borrow_mut() = transcript.segments.iter().map(|s| (s.t0, s.t1)).collect();
                 w.set_current(index as i32);
+                self.at(f64::from(w.get_position()));
             }
-            Err(e) => self.window.set_error(format!("{e:#}").into()),
+            Err(e) => self.fail(&e),
         }
+    }
+
+    fn fail(&self, problem: &anyhow::Error) {
+        self.window.set_error(format!("{problem:#}").into());
     }
 
     /// The folder of the session that is open.
@@ -139,7 +243,7 @@ impl App {
     fn name_speaker(&self, id: String, name: String, learn: bool, consent: bool) {
         let Some(dir) = self.session() else { return };
         self.start(&name, LEARNING);
-        let config = self.config.clone();
+        let config = self.config.borrow().clone();
         // May have to listen to the recording again
         std::thread::spawn(move || {
             let learned = || {
@@ -149,10 +253,10 @@ impl App {
             let problem = match learned() {
                 Ok(_) => None,
                 Err(e) if learn => Some(match identity::name_speaker(&dir, &id, &name, false, &config, None) {
-                    Ok(_) => format!("The speaker has the name, but the voice was not learnt: {e:#}"),
-                    Err(e) => format!("{e:#}"),
+                    Ok(_) => e.context("The speaker has the name, but the voice was not learnt"),
+                    Err(e) => e,
                 }),
-                Err(e) => Some(format!("{e:#}")),
+                Err(e) => Some(e),
             };
             on_app(move |app| {
                 app.window.set_running(false);
@@ -162,41 +266,361 @@ impl App {
     }
 
     /// Shows the open session again after a change.
-    fn edited(&self, problem: Option<String>) {
-        if let Ok(index) = usize::try_from(self.window.get_current()) {
+    fn edited(&self, problem: Option<anyhow::Error>) {
+        if let (Ok(index), Some(dir)) = (usize::try_from(self.window.get_current()), self.session()) {
             self.show(index);
+            store::info(&dir).iter().for_each(|info| self.window.get_sessions().set_row_data(index, row(info)));
         }
-        if let Some(problem) = problem {
-            self.window.set_error(problem.into());
+        problem.iter().for_each(|e| self.fail(e));
+    }
+
+    /// Corrects the open session.
+    fn edit(&self, change: impl FnOnce(&mut Transcript) -> Result<editing::Edit>) {
+        if let Some(dir) = self.session() {
+            self.edited(editing::session(&dir, change).err());
         }
+    }
+
+    fn open_join(&self, speaker: i32) {
+        let w = &self.window;
+        let speakers = w.get_speakers();
+        let others = speakers.iter().enumerate().filter(|(i, _)| *i != speaker as usize);
+        w.set_other_speakers(model(others.map(|(_, s)| w.global::<Names>().invoke_of(s.name, s.voice))));
+        w.set_speaker(speaker);
+        w.set_dialog(Dialog::Join);
+    }
+
+    /// The speaker of the dialog is the same person as one of the others.
+    fn join(&self, other: i32) {
+        let (speakers, drop) = (self.window.get_speakers(), self.window.get_speaker());
+        let keep = if other >= drop { other + 1 } else { other };
+        if let (Some(keep), Some(drop)) = (speakers.row_data(keep as usize), speakers.row_data(drop as usize)) {
+            self.edit(|t| editing::join(t, &keep.id, &drop.id));
+        }
+    }
+
+    fn select_line(&self, line: usize, add: bool, range: bool) {
+        let from = self.clicked.get();
+        if !range {
+            self.clicked.set(line);
+        }
+        self.mark_lines(|i, selected| match (range, add) {
+            (true, _) => (from.min(line)..=from.max(line)).contains(&i) || (add && selected),
+            (false, true) => selected != (i == line),
+            (false, false) => i == line,
+        });
+    }
+
+    fn mark_lines(&self, selected: impl Fn(usize, bool) -> bool) {
+        let (lines, mut count) = (self.window.get_lines(), 0);
+        for (i, line) in lines.iter().enumerate() {
+            let now = selected(i, line.selected);
+            count += i32::from(now);
+            if now != line.selected {
+                lines.set_row_data(i, Line { selected: now, ..line });
+            }
+        }
+        self.window.set_selected_lines(count);
+    }
+
+    fn selected(&self) -> Vec<String> {
+        self.window.get_lines().iter().filter(|l| l.selected).map(|l| l.id.into()).collect()
+    }
+
+    /// Gives the selected lines to one of the speakers, or to someone new.
+    fn assign(&self, speaker: usize, name: &str) {
+        let lines = self.selected();
+        match self.window.get_speakers().row_data(speaker) {
+            Some(speaker) => self.edit(|t| editing::assign(t, &lines, &speaker.id)),
+            None => self.edit(|t| editing::assign_new(t, &lines, name)),
+        }
+    }
+
+    /// Opens the dialog for a line's text, by default that of the selected one.
+    fn open_line(&self, line: i32) {
+        let lines = self.window.get_lines();
+        let line = usize::try_from(line).ok().and_then(|i| lines.row_data(i)).or_else(|| lines.iter().find(|l| l.selected));
+        if let Some(line) = line {
+            self.window.set_line_text(line.text);
+            *self.edited_line.borrow_mut() = line.id.into();
+            self.window.set_dialog(Dialog::Line);
+        }
+    }
+
+    fn file_dialog(&self) -> rfd::AsyncFileDialog {
+        rfd::AsyncFileDialog::new().set_parent(&self.window.window().window_handle())
+    }
+
+    /// Goes on with the file the user chooses, if they do.
+    fn ask(&self, dialog: impl std::future::Future<Output = Option<rfd::FileHandle>> + 'static, then: impl FnOnce(&App, PathBuf) + 'static) {
+        let result = slint::spawn_local(async move {
+            if let (Some(file), Some(app)) = (dialog.await, APP.with(|a| a.borrow().upgrade())) {
+                then(&app, file.path().to_path_buf());
+            }
+        });
+        result.err().iter().for_each(|e| self.window.set_error(e.to_string().into()));
     }
 
     fn choose_file(&self) {
-        let dialog = rfd::AsyncFileDialog::new().set_parent(&self.window.window().window_handle()).pick_file();
-        let result = slint::spawn_local(async move {
-            if let (Some(file), Some(app)) = (dialog.await, APP.with(|a| a.borrow().upgrade())) {
-                app.transcribe(file.path().to_path_buf());
-            }
-        });
-        if let Err(e) = result {
-            self.window.set_error(e.to_string().into());
-        }
+        self.ask(self.file_dialog().pick_file(), |app, file| app.open_count(file));
+    }
+
+    /// Asks how many people speak in a file.
+    pub fn open_count(&self, file: PathBuf) {
+        self.window.set_count_file(name_of(&file).into());
+        self.window.set_again(false);
+        *self.pending.borrow_mut() = Some(file);
+        self.window.set_dialog(Dialog::Count);
+    }
+
+    fn open_again(&self) {
+        *self.pending.borrow_mut() = None;
+        self.window.set_count_file(self.window.get_heading());
+        self.window.set_again(true);
+        self.window.set_dialog(Dialog::Count);
     }
 
     /// Transcribes a file in the background and opens the new session.
-    pub fn transcribe(&self, file: PathBuf) {
+    pub fn transcribe(&self, file: PathBuf, speakers: Option<usize>) {
+        self.work(&name_of(&file), move |config, report| {
+            let done = store::transcribe(&file, config, true, speakers, report)?;
+            Ok((store::save(&file, &done, config, config.keep_file_audio)?, done.warning))
+        });
+    }
+
+    /// Transcribes the open session's recording again.
+    fn transcribe_again(&self, speakers: Option<usize>) {
+        if let Some(dir) = self.session() {
+            self.work(&self.window.get_heading(), move |config, report| Ok((dir.clone(), store::refine(&dir, config, speakers, report)?)));
+        }
+    }
+
+    /// Runs a transcription, which gives the session and a warning.
+    fn work(&self, what: &str, job: impl FnOnce(&Config, pipeline::Progress) -> Result<(PathBuf, Option<String>)> + Send + 'static) {
         match self.find_missing() {
             Ok(missing) if missing.is_empty() => {}
             Ok(_) => return, // the window says so
-            Err(e) => return self.window.set_error(format!("{e:#}").into()),
+            Err(e) => return self.fail(&e),
         }
-        self.start(&file.file_name().unwrap_or_default().to_string_lossy(), 0);
-        let (cancel, config) = (self.cancel.clone(), self.config.clone());
+        self.start(what, 0);
+        let (cancel, config) = (self.cancel.clone(), self.config.borrow().clone());
         std::thread::spawn(move || {
-            let result = transcribe(&file, &config, &cancel);
+            let result = job(&config, &mut |stage, share| report(stage, share, &cancel));
             let cancelled = cancel.load(Ordering::Relaxed);
             on_app(move |app| app.finished(result, cancelled));
         });
+    }
+
+    fn choose_export(&self, name: &str) {
+        let Some(format) = Format::ALL.into_iter().find(|f| f.name() == name) else { return };
+        let title = self.window.get_heading().replace(['/', '\\', ':'], "-");
+        let dialog = self.file_dialog().set_file_name(format!("{title}.{name}")).add_filter(name, &[name]);
+        self.ask(dialog.save_file(), move |app, file| app.export(&file, format));
+    }
+
+    pub fn export(&self, file: &Path, format: Format) {
+        let Some(dir) = self.session() else { return };
+        let write = || Ok(std::fs::write(file, format.render(&Transcript::load(&store::transcript_path(&dir))?)?)?);
+        write().err().iter().for_each(|e| self.fail(e));
+    }
+
+    // --- Playing ---------------------------------------------------------------------------
+
+    /// Plays or pauses. The recording is read the first time.
+    fn play(&self) {
+        if self.window.get_playing() {
+            return self.pause();
+        }
+        if self.player.borrow().is_some() {
+            return self.start_playing();
+        }
+        let Some(dir) = self.session().filter(|_| !self.window.get_loading_audio()) else { return };
+        self.window.set_loading_audio(true);
+        std::thread::spawn(move || {
+            let recording = store::recording(&dir).map(Recording::mix);
+            on_app(move |app| {
+                if app.session().as_ref() != Some(&dir) || !app.window.get_loading_audio() {
+                    return; // another session is open by now
+                }
+                app.window.set_loading_audio(false);
+                match recording {
+                    Ok(recording) => {
+                        let player = Player::new(recording);
+                        player.seek(app.window.get_position().into());
+                        *app.player.borrow_mut() = Some(player);
+                        app.start_playing();
+                    }
+                    Err(e) => app.fail(&e),
+                }
+            });
+        });
+    }
+
+    fn start_playing(&self) {
+        let started = self.player.borrow_mut().as_mut().map(Player::play);
+        match started {
+            Some(Ok(())) => {
+                self.window.set_playing(true);
+                self.clock.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(100), || {
+                    if let Some(app) = APP.with(|a| a.borrow().upgrade()) {
+                        app.tick();
+                    }
+                });
+            }
+            Some(Err(e)) => self.fail(&e.context("The recording cannot be played")),
+            None => {}
+        }
+    }
+
+    fn tick(&self) {
+        let Some((playing, position)) = self.player.borrow_mut().as_mut().map(|p| (p.is_playing(), p.position())) else { return };
+        self.window.set_position(position as f32);
+        self.at(position);
+        if !playing {
+            self.pause();
+        }
+    }
+
+    fn pause(&self) {
+        self.clock.stop();
+        self.player.borrow_mut().iter_mut().for_each(Player::pause);
+        self.window.set_playing(false);
+    }
+
+    /// Shows the time and the line that is said then.
+    fn at(&self, seconds: f64) {
+        let w = &self.window;
+        w.set_clock(clock(seconds).into());
+        let heard = self.spans.borrow().iter().rposition(|s| s.0 <= seconds + 0.01).filter(|i| seconds > 0.0 && seconds <= self.spans.borrow()[*i].1 + 0.5);
+        let heard = heard.map_or(-1, |i| i as i32);
+        w.set_heard(heard);
+    }
+
+    fn seek(&self, seconds: f64) {
+        self.player.borrow().iter().for_each(|p| p.seek(seconds));
+        self.at(seconds);
+    }
+
+    fn play_from(&self, line: usize) {
+        let Some(start) = self.spans.borrow().get(line).map(|s| s.0) else { return };
+        self.window.set_position(start as f32);
+        self.seek(start);
+        if !self.window.get_playing() {
+            self.play();
+        }
+    }
+
+    // --- Known people ----------------------------------------------------------------------
+
+    /// Changes something about the known people, and shows them.
+    fn people(&self, change: impl FnOnce(&Voiceprints) -> Result<()>) {
+        let w = &self.window;
+        let before = w.get_people().row_data(w.get_person().max(0) as usize).filter(|_| w.get_person() >= 0);
+        let result = self.config.borrow().voiceprints().and_then(|path| Voiceprints::open(&path)).and_then(|db| {
+            let changed = change(&db);
+            let rows = db.persons()?.into_iter().map(|p| {
+                let consent = p.consent_at.unwrap_or_default().chars().take(10).collect::<String>();
+                Ok(PersonRow { id: p.id as i32, voiceprints: db.count(p.id)? as i32, consent: consent.into(), name: p.name.into() })
+            });
+            let rows = rows.collect::<Result<Vec<_>>>()?;
+            // Their place may be another one now
+            let place = before.and_then(|b| rows.iter().position(|r| r.id == b.id));
+            w.set_person(-1);
+            w.set_people_names(model(rows.iter().map(|r| r.name.clone())));
+            w.set_people(model(rows));
+            w.set_person(place.map_or(-1, |i| i as i32));
+            changed
+        });
+        w.set_dialog_error(result.err().map(|e| format!("{e:#}")).unwrap_or_default().into());
+    }
+
+    /// Learns a voice from a recording of one person.
+    pub fn learn_from_file(&self, file: PathBuf, name: String, consent: bool) {
+        self.start(&name, LEARNING);
+        let config = self.config.borrow().clone();
+        std::thread::spawn(move || {
+            let learn = || identity::enroll_file(&Voiceprints::open(&config.voiceprints()?)?, name.trim(), &file, consent, &config);
+            let result = learn();
+            on_app(move |app| {
+                app.window.set_running(false);
+                app.people(|_| result.map(|_| ()));
+            });
+        });
+    }
+
+    // --- Settings --------------------------------------------------------------------------
+
+    /// Passes the settings to the dialogs.
+    fn offer_settings(&self) {
+        let (w, c) = (&self.window, self.config.borrow());
+        let mut names: Vec<slint::SharedString> = models::WHISPER_MB.iter().map(|m| m.0.into()).collect();
+        if !names.iter().any(|n| *n == c.asr.model) {
+            names.insert(0, c.asr.model.as_str().into());
+        }
+        w.set_models(model(names));
+        w.set_settings(settings(&c));
+        w.set_saved_in(c.file.as_ref().map(|f| f.display().to_string()).unwrap_or_default().into());
+        w.set_dialog_error("".into());
+    }
+
+    /// The first start: suggests a model for this computer.
+    pub fn open_setup(&self) {
+        self.offer_settings();
+        let w = &self.window;
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let recommended = recommended(cores, cfg!(any(feature = "vulkan", feature = "metal", feature = "cuda")));
+        let size = |name: &str| {
+            let mut config = self.config.borrow().clone();
+            config.asr.model = name.into();
+            models::total_size(&models::needed(&config, true)).unwrap_or_default().into()
+        };
+        w.set_setup_sizes(model(["base", "small", "large-v3-turbo"].map(size)));
+        w.set_cores(cores as i32);
+        w.set_recommended(recommended.into());
+        w.set_settings(Settings { model: recommended.into(), ..w.get_settings() });
+        w.set_dialog(Dialog::Setup);
+    }
+
+    /// Takes over what was entered; returns whether it is valid and saved.
+    fn save_settings(&self) -> bool {
+        let entered = self.window.get_settings();
+        let save = || {
+            let new = changed(&self.config.borrow(), &entered)?;
+            new.save()?;
+            *self.config.borrow_mut() = new;
+            self.settings_changed()
+        };
+        let problem = save().err().map(|e| format!("{e:#}"));
+        if problem.is_none() {
+            self.window.set_dialog(Dialog::None);
+        }
+        let saved = problem.is_none();
+        self.window.set_dialog_error(problem.unwrap_or_default().into());
+        saved
+    }
+
+    fn settings_changed(&self) -> Result<()> {
+        let (may_learn, language) = {
+            let config = self.config.borrow();
+            (identity::may_store(&config.speakers).is_ok(), config.ui.language.clone())
+        };
+        set_language(&language);
+        self.window.set_may_learn(may_learn);
+        let open = self.session();
+        self.refresh()?;
+        let place = open.and_then(|open| self.sessions.borrow().iter().position(|s| *s == open));
+        match place {
+            Some(i) => {
+                self.window.set_current(i as i32);
+                self.show(i); // the names in another language
+            }
+            None => {
+                self.pause();
+                self.window.set_current(-1);
+            }
+        }
+        self.find_missing()?;
+        Ok(())
     }
 
     /// Downloads the missing models in the background.
@@ -270,38 +694,108 @@ fn download(names: &[String], cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn transcribe(file: &Path, config: &Config, cancel: &AtomicBool) -> Result<(PathBuf, Option<String>)> {
-    let mut report = |stage: Stage, share: f64| {
-        if cancel.load(Ordering::Relaxed) {
-            bail!("cancelled");
-        }
-        let stage = match stage {
-            Stage::Diarize if share == 0.0 => 0,
-            Stage::Diarize => 1,
-            Stage::Language => 2,
-            Stage::Transcribe => 3,
-            Stage::Speakers => 4,
-        };
-        on_app(move |app| {
-            app.window.set_stage(stage);
-            app.window.set_share(share as f32);
-        });
-        Ok(())
+fn report(stage: Stage, share: f64, cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        bail!("cancelled");
+    }
+    let stage = match stage {
+        Stage::Diarize if share == 0.0 => 0,
+        Stage::Diarize => 1,
+        Stage::Language => 2,
+        Stage::Transcribe => 3,
+        Stage::Speakers => 4,
     };
-    let done = store::transcribe(file, config, true, None, &mut report)?;
-    let dir = store::save(file, &done, config, config.keep_file_audio)?;
-    Ok((dir, done.warning))
+    on_app(move |app| {
+        app.window.set_stage(stage);
+        app.window.set_share(share as f32);
+    });
+    Ok(())
 }
 
-fn row(dir: &Path) -> SessionRow {
-    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+/// `small` needs some processor, `large-v3-turbo` a graphics card.
+fn recommended(cores: usize, gpu: bool) -> &'static str {
+    match cores {
+        _ if gpu => "large-v3-turbo",
+        8.. => "small",
+        _ => "base",
+    }
+}
+
+fn settings(c: &Config) -> Settings {
+    let vocabulary = Vocabulary { terms: c.asr.vocabulary.clone(), corrections: c.asr.corrections.clone() };
+    Settings {
+        model: c.asr.model.as_str().into(),
+        device: c.asr.device.as_str().into(),
+        languages: c.asr.languages.join(",").into(),
+        beam_size: c.asr.beam_size,
+        cpu_threads: c.asr.cpu_threads,
+        style_prompt: c.asr.style_prompt,
+        vocabulary: vocabulary.to_text().into(),
+        threshold: c.speakers.diarize_threshold,
+        resegment: c.speakers.resegment,
+        silhouette: c.speakers.speaker_count == "silhouette",
+        num_threads: c.speakers.num_threads,
+        identify: c.speakers.identify_known,
+        store: c.speakers.store_voiceprints,
+        high: c.speakers.match_threshold_high as f32,
+        low: c.speakers.match_threshold_low as f32,
+        margin: c.speakers.match_margin as f32,
+        most: c.speakers.max_exemplars_per_person as i32,
+        language: c.ui.language.as_str().into(),
+        sessions_dir: c.sessions_dir.as_str().into(),
+        keep_audio: c.keep_file_audio,
+    }
+}
+
+/// The settings as entered. Fails if they make no sense.
+fn changed(old: &Config, s: &Settings) -> Result<Config> {
+    // Sliders give two places; what nobody moved stays exactly as it was
+    let share = |old: f64, new: f32| if old as f32 == new { old } else { (f64::from(new) * 100.0).round() / 100.0 };
+    let languages: Vec<String> = s.languages.split(',').map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect();
+    ensure!(!languages.is_empty(), "At least one language is needed, such as de");
+    if let Some(unknown) = languages.iter().find(|l| !crate::asr::knows(l)) {
+        bail!("Unknown language: {unknown}");
+    }
+    let vocabulary = Vocabulary::parse(&s.vocabulary);
+    let mut c = old.clone();
+    c.asr.model = s.model.trim().into();
+    c.asr.device = s.device.as_str().into();
+    c.asr.languages = languages;
+    c.asr.beam_size = s.beam_size;
+    c.asr.cpu_threads = s.cpu_threads;
+    c.asr.style_prompt = s.style_prompt;
+    c.asr.vocabulary = vocabulary.terms;
+    c.asr.corrections = vocabulary.corrections;
+    c.speakers.diarize_threshold = share(old.speakers.diarize_threshold.into(), s.threshold) as f32;
+    c.speakers.resegment = s.resegment;
+    c.speakers.speaker_count = if s.silhouette { "silhouette" } else { "estimate" }.into();
+    c.speakers.num_threads = s.num_threads;
+    c.speakers.identify_known = s.identify;
+    c.speakers.store_voiceprints = s.store;
+    c.speakers.match_threshold_high = share(old.speakers.match_threshold_high, s.high);
+    c.speakers.match_threshold_low = share(old.speakers.match_threshold_low, s.low).min(c.speakers.match_threshold_high);
+    c.speakers.match_margin = share(old.speakers.match_margin, s.margin);
+    c.speakers.max_exemplars_per_person = s.most.max(1) as usize;
+    c.ui.language = s.language.as_str().into();
+    c.sessions_dir = s.sessions_dir.trim().into();
+    c.keep_file_audio = s.keep_audio;
+    Ok(c)
+}
+
+fn name_of(file: &Path) -> String {
+    file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn row(session: &store::Info) -> SessionRow {
     // 2027-01-31_142500_name
-    let when = match chrono::NaiveDateTime::parse_from_str(name.get(..17).unwrap_or_default(), "%Y-%m-%d_%H%M%S") {
-        Ok(time) => time.format("%Y-%m-%d %H:%M").to_string(),
-        Err(_) => String::new(),
-    };
-    let title = if when.is_empty() { name.as_str() } else { name.get(18..).unwrap_or(&name) };
-    SessionRow { title: title.into(), when: when.into() }
+    let name = name_of(&session.path);
+    let when = chrono::NaiveDateTime::parse_from_str(name.get(..17).unwrap_or_default(), "%Y-%m-%d_%H%M%S");
+    SessionRow {
+        title: session.title.as_str().into(),
+        when: when.map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default().into(),
+        length: clock(session.seconds).into(),
+        speakers: session.speakers as i32,
+    }
 }
 
 fn number(id: &str) -> i32 {
@@ -331,6 +825,8 @@ fn lines(transcript: &Transcript) -> Vec<Line> {
     let line = |segment: &crate::model::Segment, same: bool| {
         let id = segment.speaker_id.as_deref().filter(|_| !same);
         Line {
+            id: segment.id.as_str().into(),
+            selected: false,
             time: clock(segment.t0).into(),
             heading: id.is_some(),
             speaker: id.map(|id| name(transcript, id)).unwrap_or_default(),
@@ -348,4 +844,45 @@ fn lines(transcript: &Transcript) -> Vec<Line> {
             line(segment, same)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_come_back_as_they_were() {
+        let mut c = Config::default();
+        c.asr.device = "cuda".into();
+        c.asr.corrections.insert("Fan Fress".into(), "Fentriss".into());
+        c.speakers.match_margin = 0.123456;
+        let same = changed(&c, &settings(&c)).unwrap();
+        assert_eq!(toml::to_string(&same).unwrap(), toml::to_string(&c).unwrap());
+    }
+
+    #[test]
+    fn entered_settings_are_checked() {
+        let c = Config::default();
+        let new = changed(&c, &Settings { languages: " DE, fr".into(), high: 0.4, low: 0.611, ..settings(&c) }).unwrap();
+        assert_eq!((new.asr.languages, new.speakers.match_threshold_low), (vec!["de".to_string(), "fr".into()], 0.4));
+        for languages in ["", "xx", "german"] {
+            assert!(changed(&c, &Settings { languages: languages.into(), ..settings(&c) }).is_err());
+        }
+    }
+
+    #[test]
+    fn every_text_is_translated() {
+        let german = include_str!("../lang/de/LC_MESSAGES/transcribe.po");
+        let texts = regex::Regex::new(r#"@tr\("([^"]*)""#).unwrap();
+        for file in [include_str!("../ui/app.slint"), include_str!("../ui/dialogs.slint")] {
+            for text in texts.captures_iter(file) {
+                assert!(german.contains(&format!("msgid \"{}\"\n", &text[1])), "{}", &text[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_for_the_computer() {
+        assert_eq!((recommended(4, false), recommended(16, false), recommended(4, true)), ("base", "small", "large-v3-turbo"));
+    }
 }

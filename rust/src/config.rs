@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) const APP_NAME: &str = "transcribe";
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Asr {
     /// A whisper.cpp model name ("small") or the path of a ggml file
@@ -44,7 +44,7 @@ impl Default for Asr {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Speakers {
     pub segmentation_model: String,
@@ -91,35 +91,64 @@ impl Default for Speakers {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ui {
+    /// auto (the system's) | en | de
+    pub language: String,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self { language: "auto".into() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub asr: Asr,
     pub speakers: Speakers,
+    pub ui: Ui,
     pub sessions_dir: String,
     pub keep_file_audio: bool,
     /// Another database of known people than the usual one; not a setting
     #[serde(skip)]
     pub voiceprints: Option<PathBuf>,
+    /// Where the settings are saved; without it they are not
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { asr: Asr::default(), speakers: Speakers::default(), sessions_dir: String::new(), keep_file_audio: true, voiceprints: None }
+        Self { asr: Asr::default(), speakers: Speakers::default(), ui: Ui::default(), sessions_dir: String::new(), keep_file_audio: true, voiceprints: None, file: None }
     }
 }
 
 impl Config {
     pub fn load() -> Result<Self> {
         let path = dirs::config_dir().context("no configuration folder")?.join(APP_NAME).join("config.toml");
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        Self::read(&path)
+        Ok(Self { file: Some(path.clone()), ..if path.exists() { Self::read(&path)? } else { Self::default() } })
     }
 
     pub fn read(path: &Path) -> Result<Self> {
         toml::from_str(&std::fs::read_to_string(path)?).with_context(|| format!("{}", path.display()))
+    }
+
+    /// Writes what differs from the file. All else in it stays: comments, and the settings
+    /// that only the Python app has.
+    pub fn save(&self) -> Result<()> {
+        let Some(path) = &self.file else { return Ok(()) };
+        let text = if path.exists() { std::fs::read_to_string(path)? } else { String::new() };
+        let mut document: toml_edit::DocumentMut = text.parse().with_context(|| format!("{}", path.display()))?;
+        let old = toml::Table::try_from(toml::from_str::<Self>(&text)?)?;
+        change(document.as_table_mut(), &old, &toml::Table::try_from(self)?)?;
+        std::fs::create_dir_all(path.parent().context("no folder")?)?;
+        // The old file stays complete until the new one is
+        let new = path.with_extension("toml.tmp");
+        std::fs::write(&new, document.to_string())?;
+        Ok(std::fs::rename(new, path)?)
     }
 
     pub fn voiceprints(&self) -> Result<PathBuf> {
@@ -137,6 +166,38 @@ impl Config {
     }
 }
 
+fn change(document: &mut toml_edit::Table, old: &toml::Table, new: &toml::Table) -> Result<()> {
+    for (key, value) in new.iter().filter(|(key, value)| old.get(*key) != Some(value)) {
+        match (value, old.get(key)) {
+            // the sections; the corrections are one setting
+            (toml::Value::Table(new), Some(toml::Value::Table(old))) if key != "corrections" => {
+                let section = document.entry(key).or_insert(toml_edit::table());
+                change(section.as_table_mut().with_context(|| format!("[{key}] is not a section"))?, old, new)?;
+            }
+            _ => document[key] = item(value)?,
+        }
+    }
+    Ok(())
+}
+
+fn item(value: &toml::Value) -> Result<toml_edit::Item> {
+    use toml::Value;
+    Ok(match value {
+        // from f32, which 0.05 is not exact in
+        Value::Float(f) => toml_edit::value((f * 1e6).round() / 1e6),
+        Value::Integer(i) => toml_edit::value(*i),
+        Value::Boolean(b) => toml_edit::value(*b),
+        Value::String(s) => toml_edit::value(s),
+        Value::Array(a) => toml_edit::value(a.iter().filter_map(Value::as_str).collect::<toml_edit::Array>()),
+        Value::Table(t) => {
+            let mut table = toml_edit::Table::new();
+            t.iter().try_for_each(|(k, v)| item(v).map(|v| drop(table.insert(k, v))))?;
+            toml_edit::Item::Table(table)
+        }
+        Value::Datetime(_) => anyhow::bail!("no setting is a date"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +211,32 @@ mod tests {
         assert_eq!((c.asr.model.as_str(), c.asr.beam_size, c.asr.corrections["Fanfress"].as_str()), ("base", 5, "Fentriss"));
         assert_eq!(c.sessions_dir().unwrap(), PathBuf::from("/x"));
         assert!(c.keep_file_audio);
+    }
+
+    #[test]
+    fn saving_changes_only_what_differs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new/config.toml");
+        let new = Config { file: Some(path.clone()), ..Default::default() };
+        new.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        let text = "keep_file_audio = true # yes\n\n[asr]\n# mine\nengine = \"faster-whisper\"\nmodel = \"base\"\n\n[live]\nstep = 1.0\n";
+        std::fs::write(&path, text).unwrap();
+        let mut c = Config { file: Some(path.clone()), ..Config::read(&path).unwrap() };
+        c.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        c.asr.model = "small".into();
+        c.asr.languages = vec!["en".into()];
+        c.asr.corrections.insert("Fan Fress".into(), "Fentriss".into());
+        c.speakers.diarize_threshold = 0.45;
+        c.save().unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(["# yes", "# mine\nengine = \"faster-whisper\"\nmodel = \"small\"", "step = 1.0", "languages = [\"en\"]", "[speakers]\ndiarize_threshold = 0.45\n", "[asr.corrections]\n\"Fan Fress\" = \"Fentriss\""].iter().all(|x| saved.contains(x)), "{saved}");
+        let mut back = Config::read(&path).unwrap();
+        assert_eq!((back.asr.corrections.len(), back.speakers.diarize_threshold), (1, 0.45));
+        back.file = Some(path.clone());
+        back.asr.corrections.clear();
+        back.save().unwrap();
+        assert!(Config::read(&path).unwrap().asr.corrections.is_empty());
     }
 }

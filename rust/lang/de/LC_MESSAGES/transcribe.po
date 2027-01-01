@@ -72,9 +72,6 @@ msgstr "Diese Stimme künftig erkennen"
 msgid "The person agreed to storing their voiceprint"
 msgstr "Die Person hat der Speicherung ihres Stimmabdrucks zugestimmt"
 
-msgid "Voiceprints are biometric data. They stay on this computer. Delete them with: tx speakers delete"
-msgstr "Stimmabdrücke sind biometrische Daten. Sie bleiben auf diesem Computer. Löschen mit: tx speakers delete"
-
 msgid "Storing voiceprints is turned off in the settings."
 msgstr "Das Speichern von Stimmabdrücken ist in den Einstellungen ausgeschaltet."
 
@@ -98,3 +95,265 @@ msgstr "Benennen…"
 
 msgid "Change…"
 msgstr "Ändern…"
+
+msgid "Voiceprints are biometric data. They stay on this computer and can be deleted under “People…”."
+msgstr "Stimmabdrücke sind biometrische Daten. Sie bleiben auf diesem Computer und lassen sich unter „Personen…“ löschen."
+
+msgid "Someone new…"
+msgstr "Jemand Neues…"
+
+msgid "{} is the same person as"
+msgstr "{} ist dieselbe Person wie"
+
+msgid "All lines go to the speaker chosen here."
+msgstr "Alle Zeilen gehen an den hier gewählten Sprecher."
+
+msgid "Join"
+msgstr "Zusammenführen"
+
+msgid "Join…"
+msgstr "Ist auch…"
+
+msgid "Edit line"
+msgstr "Zeile bearbeiten"
+
+msgid "Start a new line where the speaker changes: it becomes a line of its own. Without any text the line is deleted."
+msgstr "Beginnen Sie eine neue Zeile, wo der Sprecher wechselt: Sie wird eine eigene Zeile. Ganz ohne Text wird die Zeile gelöscht."
+
+msgid "Transcribe again"
+msgstr "Erneut transkribieren"
+
+msgid "Transcribe again…"
+msgstr "Erneut…"
+
+msgid "Transcribe file"
+msgstr "Datei transkribieren"
+
+msgid "Number of speakers (0: find out)"
+msgstr "Anzahl der Sprecher (0: ermitteln)"
+
+msgid "Uses the model and languages of the settings. Names of speakers stay, corrected text does not; the old transcript is kept in the session's folder “versions”."
+msgstr "Verwendet Modell und Sprachen der Einstellungen. Namen von Sprechern bleiben, korrigierter Text nicht; das alte Transkript wird im Ordner „versions“ der Sitzung aufgehoben."
+
+msgid "If you know how many people speak, say so: it gives the most reliable speakers. Model and languages are in the settings."
+msgstr "Wenn Sie wissen, wie viele Personen sprechen, geben Sie es an: So werden die Sprecher am zuverlässigsten erkannt. Modell und Sprachen stehen in den Einstellungen."
+
+msgid "Really?"
+msgstr "Wirklich?"
+
+msgid "People"
+msgstr "Personen"
+
+msgid "People…"
+msgstr "Personen…"
+
+msgid "People whose voices are recognised. Voiceprints are biometric data: they stay on this computer and need the person's consent."
+msgstr "Personen, deren Stimmen erkannt werden. Stimmabdrücke sind biometrische Daten: Sie bleiben auf diesem Computer und brauchen die Zustimmung der Person."
+
+msgid "Nobody yet. Name a speaker, or add someone below."
+msgstr "Noch niemand. Benennen Sie einen Sprecher, oder fügen Sie unten jemanden hinzu."
+
+msgid "no consent"
+msgstr "keine Zustimmung"
+
+msgid "agreed on {}"
+msgstr "zugestimmt am {}"
+
+msgid "Rename"
+msgstr "Umbenennen"
+
+msgid "Same person as"
+msgstr "Dieselbe Person wie"
+
+msgid "Learn from a recording…"
+msgstr "Aus Aufnahme lernen…"
+
+msgid "The person agreed"
+msgstr "Die Person hat zugestimmt"
+
+msgid "Withdraw consent, delete voiceprints"
+msgstr "Zustimmung und Stimmabdrücke löschen"
+
+msgid "Delete person"
+msgstr "Person löschen"
+
+msgid "Name of someone new"
+msgstr "Name einer neuen Person"
+
+msgid "The recording must have only this person speaking, for 3 seconds or more."
+msgstr "In der Aufnahme darf nur diese Person sprechen, mindestens 3 Sekunden lang."
+
+msgid "Learning voices needs the models, and voiceprints turned on in the settings."
+msgstr "Um Stimmen zu lernen, müssen die Modelle vorhanden und Stimmabdrücke in den Einstellungen eingeschaltet sein."
+
+msgid "Automatic (system language)"
+msgstr "Automatisch (Systemsprache)"
+
+msgid "Settings"
+msgstr "Einstellungen"
+
+msgid "Settings…"
+msgstr "Einstellungen…"
+
+msgid "Speech"
+msgstr "Erkennung"
+
+msgid "Whisper model"
+msgstr "Whisper-Modell"
+
+msgid "Compute on"
+msgstr "Rechnen auf"
+
+msgid "Graphics card if possible"
+msgstr "Grafikkarte, wenn möglich"
+
+msgid "Processor"
+msgstr "Prozessor"
+
+msgid "Spoken languages, such as de,en"
+msgstr "Gesprochene Sprachen, etwa de,en"
+
+msgid "Beam size"
+msgstr "Beam-Größe"
+
+msgid "Threads (0: automatic)"
+msgstr "Threads (0: automatisch)"
+
+msgid "Example prompt: keeps punctuation and capitals (recommended)"
+msgstr "Beispieltext: für Satzzeichen und Großschreibung (empfohlen)"
+
+msgid "Vocabulary"
+msgstr "Wortschatz"
+
+msgid "Names, acronyms and jargon to recognise, one per line, the important ones first. “wrong -> right” corrects a word that is still misheard. # starts a comment, which is not kept."
+msgstr "Namen, Abkürzungen und Fachwörter, die erkannt werden sollen, eines pro Zeile, die wichtigen zuerst. „falsch -> richtig“ verbessert ein Wort, das trotzdem falsch verstanden wird. # beginnt einen Kommentar, der nicht aufgehoben wird."
+
+msgid "Speakers"
+msgstr "Sprecher"
+
+msgid "Speaker threshold (lower finds more)"
+msgstr "Sprecher-Schwelle (niedriger findet mehr)"
+
+msgid "Second pass over sentences (recommended)"
+msgstr "Zweiter Durchgang über die Sätze (empfohlen)"
+
+msgid "Number of speakers"
+msgstr "Anzahl der Sprecher"
+
+msgid "Estimate (may split a person)"
+msgstr "Schätzen (teilt evtl. eine Person auf)"
+
+msgid "Silhouette (distinct voices, meetings)"
+msgstr "Silhouette (deutliche Stimmen, Sitzungen)"
+
+msgid "Voiceprints"
+msgstr "Stimmabdrücke"
+
+msgid "Recognise known people"
+msgstr "Bekannte Personen erkennen"
+
+msgid "Store voiceprints (needed to learn voices)"
+msgstr "Stimmabdrücke speichern (nötig, um Stimmen zu lernen)"
+
+msgid "Name by itself from similarity"
+msgstr "Von selbst benennen ab Ähnlichkeit"
+
+msgid "Ask “Is this …?” from"
+msgstr "„Ist das …?“ fragen ab"
+
+msgid "Lead over the next person"
+msgstr "Vorsprung vor der nächsten Person"
+
+msgid "Voiceprints per person"
+msgstr "Stimmabdrücke pro Person"
+
+msgid "General"
+msgstr "Allgemein"
+
+msgid "Language of this app"
+msgstr "Sprache der App"
+
+msgid "Sessions folder"
+msgstr "Sitzungsordner"
+
+msgid "standard"
+msgstr "Standard"
+
+msgid "Browse…"
+msgstr "Durchsuchen…"
+
+msgid "Keep the audio of transcribed files in the session"
+msgstr "Ton transkribierter Dateien in der Sitzung aufheben"
+
+msgid "Saved in {}, also for the Python app"
+msgstr "Gespeichert in {}, auch für die Python-App"
+
+msgid "Set up Transcribe"
+msgstr "Transcribe einrichten"
+
+msgid "recommended for this computer ({} processor cores)"
+msgstr "für diesen Computer empfohlen ({} Prozessorkerne)"
+
+msgid "Everything runs on this computer. Choose a model for speech recognition; all of this can be changed later in the settings."
+msgstr "Alles läuft auf diesem Computer. Wählen Sie ein Modell für die Spracherkennung; alles lässt sich später in den Einstellungen ändern."
+
+msgid "Fast: base"
+msgstr "Schnell: base"
+
+msgid "Balanced: small"
+msgstr "Ausgewogen: small"
+
+msgid "Accurate, but slow without a graphics card: large-v3-turbo"
+msgstr "Genau, aber ohne Grafikkarte langsam: large-v3-turbo"
+
+msgid "Spoken languages"
+msgstr "Gesprochene Sprachen"
+
+msgid "German and English"
+msgstr "Deutsch und Englisch"
+
+msgid "German only"
+msgstr "Nur Deutsch"
+
+msgid "English only"
+msgstr "Nur Englisch"
+
+msgid "Recognise people whose voice was learnt before"
+msgstr "Personen erkennen, deren Stimme schon gelernt wurde"
+
+msgid "Store voiceprints when I name a speaker and the person agreed"
+msgstr "Stimmabdrücke speichern, wenn ich Sprecher benenne und sie zugestimmt haben"
+
+msgid "Save and download"
+msgstr "Speichern und herunterladen"
+
+msgid "Later"
+msgstr "Später"
+
+msgid "Export…"
+msgstr "Exportieren…"
+
+msgid "Assign"
+msgstr "Zuweisen"
+
+msgid "Edit text…"
+msgstr "Text ändern…"
+
+msgid "Pause"
+msgstr "Pause"
+
+msgid "Play"
+msgstr "Abspielen"
+
+msgid "Loading…"
+msgstr "Wird geladen…"
+
+msgid "{n} voiceprint"
+msgid_plural "{n} voiceprints"
+msgstr[0] "{n} Stimmabdruck"
+msgstr[1] "{n} Stimmabdrücke"
+
+msgid "{n} line said by"
+msgid_plural "{n} lines said by"
+msgstr[0] "{n} Zeile sagt"
+msgstr[1] "{n} Zeilen sagt"

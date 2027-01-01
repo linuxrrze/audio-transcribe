@@ -36,9 +36,10 @@ export component TextButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
     in property <bool> enabled: true;
+    in property <bool> small;
     callback clicked();
-    height: 36px;
-    min-width: label.preferred-width + 32px;
+    height: root.small ? 28px : 36px;
+    min-width: label.preferred-width + (root.small ? 20px : 32px);
     border-radius: 7px;
     border-width: scope.has-focus ? 2px : root.primary ? 0px : 1px;
     border-color: scope.has-focus ? Theme.text : Theme.border;
@@ -58,7 +59,7 @@ export component TextButton inherits Rectangle {
     label := Text {
         text: root.text;
         color: root.primary ? Theme.on-accent : Theme.text;
-        font-size: 13px;
+        font-size: root.small ? 12px : 13px;
         font-weight: 600;
     }
     scope := FocusScope {

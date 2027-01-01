@@ -58,7 +58,7 @@ fn main() {
             }
             0 => {
                 save(app, &out.join("empty.png"));
-                app.transcribe(file.clone());
+                app.transcribe(file.clone(), None);
                 *step = 1;
             }
             1 if app.window.get_stage() == 3 => {
@@ -70,19 +70,19 @@ fn main() {
                 save(app, &out.join("transcript.png"));
                 assert_eq!(app.window.get_error(), "");
                 println!("{} lines, {} speakers", app.window.get_lines().row_count(), names(app).len());
-                app.window.set_naming(0);
+                app.window.set_dialog(transcribe::gui::Dialog::Name);
                 *step = 4;
             }
             4 => {
                 save(app, &out.join("naming.png"));
-                app.window.set_naming(-1);
+                app.window.set_dialog(transcribe::gui::Dialog::None);
                 app.window.invoke_name_speaker("S1".into(), "Anna".into(), true);
                 *step = 5;
             }
             5 if !app.window.get_running() => {
                 save(app, &out.join("named.png"));
                 assert_eq!((app.window.get_error(), names(app)[0].as_str()), ("".into(), "Anna"));
-                app.transcribe(file.clone());
+                app.transcribe(file.clone(), None);
                 *step = 6;
             }
             6 if !app.window.get_running() => *step = 7,

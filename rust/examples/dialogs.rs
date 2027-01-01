@@ -1,0 +1,223 @@
+//! Uses the window's dialogs on a made-up session, checks what they do and saves screenshots.
+//! Needs no models and touches none of the user's data.
+//!
+//!     xvfb-run -a cargo run --release --features gui --example dialogs -- out-dir
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::platform::{PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, Timer};
+use transcribe::align::words_to_segments;
+use transcribe::config::Config;
+use transcribe::export::Format;
+use transcribe::gui::{App, Dialog, Settings};
+use transcribe::model::{Speaker, Transcript, Word};
+use transcribe::voiceprints::Voiceprints;
+
+fn session(root: &Path) {
+    let dir = root.join("2027-01-01_100000_talk");
+    std::fs::create_dir_all(&dir).expect("session");
+    let said = ["Good morning, shall we start?", "Yes, I have the numbers here. They look better than last month, mostly because the new customers came in earlier than we had expected.", "That is good to hear.", "And what about the plan for spring?"];
+    let mut segments = Vec::new();
+    for n in 0..24 {
+        let t = n as f64 * 2.5;
+        let text: Vec<&str> = said[n % 4].split(' ').collect();
+        let step = 2.0 / text.len() as f64;
+        let words = text.iter().enumerate().map(|(i, w)| Word { text: format!(" {w}"), t0: t + i as f64 * step, t1: t + (i + 1) as f64 * step, confidence: 1.0, speaker_id: Some(format!("S{}", n % 3 + 1)), overlap: false });
+        segments.extend(words_to_segments(words, Some("en")).into_iter().map(|mut s| {
+            s.speaker_id = Some(format!("S{}", n % 3 + 1));
+            s
+        }));
+    }
+    let speaker = |n: u32| Speaker { id: format!("S{n}"), label: if n == 1 { "Anna".into() } else { format!("Speaker {n}") }, person_id: None, confirmed: n == 1, suggestion: (n == 3).then(|| "Ben".into()), score: (n == 3).then_some(0.6) };
+    let meta = [("title".to_string(), "Talk about spring".into()), ("duration_s".to_string(), 60.0.into())].into_iter().collect();
+    let mut transcript = Transcript::new(segments, (1..=3).map(speaker).collect(), meta);
+    transcript.number_segments();
+    transcript.save(&dir.join("transcript.json")).expect("transcript");
+    let tone: Vec<f32> = (0..60 * 16_000).map(|i| 0.1 * (i as f32 * 0.17).sin()).collect();
+    transcribe::audio::save_flac(&dir.join("audio.flac"), &tone).expect("audio");
+}
+
+struct Tour {
+    app: Rc<App>,
+    out: PathBuf,
+    data: PathBuf,
+}
+
+impl Tour {
+    /// Lets the window work for a moment.
+    async fn wait(&self) {
+        let (send, receive) = std::sync::mpsc::channel();
+        Timer::single_shot(Duration::from_millis(120), move || send.send(()).expect("waiting"));
+        std::future::poll_fn(move |context| {
+            if receive.try_recv().is_ok() {
+                return std::task::Poll::Ready(());
+            }
+            let waker = context.waker().clone();
+            Timer::single_shot(Duration::from_millis(10), move || waker.wake());
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+
+    async fn shot(&self, name: &str) {
+        self.wait().await;
+        let picture = self.app.window.window().take_snapshot().expect("snapshot");
+        let file = std::io::BufWriter::new(std::fs::File::create(self.out.join(format!("{name}.png"))).expect("picture"));
+        let mut encoder = png::Encoder::new(file, picture.width(), picture.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().and_then(|mut w| w.write_image_data(picture.as_bytes())).expect("picture");
+    }
+
+    async fn click(&self, x: f32, y: f32) {
+        let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+        for event in [WindowEvent::PointerMoved { position }, WindowEvent::PointerPressed { position, button }, WindowEvent::PointerReleased { position, button }] {
+            self.app.window.window().dispatch_event(event);
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.app.window.get_speakers().iter().map(|s| s.name.into()).collect()
+    }
+
+    fn fine(&self) {
+        assert_eq!((self.app.window.get_error().as_str(), self.app.window.get_dialog_error().as_str()), ("", ""));
+    }
+
+    async fn run(&self) {
+        let w = &self.app.window;
+        // The first start
+        assert!(w.get_dialog() == Dialog::Setup);
+        self.shot("setup").await;
+        w.set_dialog(Dialog::None);
+        w.invoke_select(0);
+        self.fine();
+        self.shot("session").await;
+        assert_eq!(w.get_lines().row_count(), 24);
+
+        // Lines: click, shift and control, double click
+        self.click(600.0, 120.0).await;
+        assert_eq!(w.get_selected_lines(), 1);
+        w.invoke_select_line(2, false, true);
+        w.invoke_select_line(5, true, false);
+        assert_eq!(w.get_selected_lines(), 4);
+        self.shot("selected").await;
+        w.invoke_assign(3, "Carla".into());
+        self.fine();
+        assert_eq!(self.names(), ["Anna", "", "", "Carla"]);
+        assert_eq!((w.get_lines().row_data(2).unwrap().voice, w.get_selected_lines()), (0, 0)); // the same as before: no heading
+        self.click(600.0, 120.0).await;
+        self.click(600.0, 120.0).await;
+        assert!(w.get_dialog() == Dialog::Line);
+        self.shot("line").await;
+        w.set_dialog(Dialog::None);
+        w.invoke_set_text("Good evening,\nshall we start?".into());
+        self.fine();
+        assert_eq!((w.get_lines().row_count(), w.get_lines().row_data(0).unwrap().text.as_str()), (25, "Good evening,"));
+
+        // Two speakers are one
+        w.invoke_open_join(1);
+        self.shot("join").await;
+        w.set_dialog(Dialog::None);
+        w.invoke_join(1);
+        self.fine();
+        assert_eq!(self.names(), ["Anna", "", "Carla"]);
+        assert_eq!(w.get_sessions().row_data(0).unwrap().speakers, 3);
+        w.invoke_open_again();
+        self.shot("again").await;
+        w.set_dialog(Dialog::None);
+
+        for format in Format::ALL {
+            let file = self.data.join(format!("out.{}", format.name()));
+            self.app.export(&file, format);
+            assert!(std::fs::read_to_string(&file).expect("export").contains("evening,"));
+        }
+
+        // Without a sound output there is only a message
+        w.invoke_play_from(20);
+        for _ in 0..100 {
+            self.wait().await;
+            if !w.get_loading_audio() {
+                break;
+            }
+        }
+        println!("playing: {} {}", w.get_playing(), w.get_error());
+        assert!(w.get_playing() != (w.get_error() != "") && w.get_heard() == 20);
+        for _ in 0..4 {
+            self.wait().await; // it scrolls there
+        }
+        self.shot("heard").await;
+        if w.get_playing() {
+            w.invoke_play();
+        }
+        w.invoke_dismiss_error();
+
+        // Known people
+        w.invoke_open_people();
+        let id = |name: &str| w.get_people().iter().find(|p| p.name == name).expect("person").id;
+        assert_eq!(w.get_people().row_count(), 3);
+        w.set_person(0);
+        self.shot("people").await;
+        w.invoke_rename_person(id("Ann"), "Ben".into());
+        assert!(w.get_dialog_error() != "");
+        self.shot("people-error").await;
+        w.invoke_rename_person(id("Ann"), "Zoe".into());
+        self.fine();
+        assert_eq!(w.get_person(), 2); // still the same person
+        w.invoke_set_consent(id("Zoe"), false);
+        w.invoke_merge_people(id("Ben"), id("Carla"));
+        w.invoke_delete_person(id("Zoe"));
+        self.fine();
+        assert_eq!((w.get_people().row_count(), w.get_person()), (1, -1));
+        w.set_dialog(Dialog::None);
+
+        // Settings
+        w.invoke_open_settings();
+        self.shot("settings").await;
+        for (tab, x) in [("vocabulary", 380.0), ("speakers", 510.0), ("voiceprints", 645.0), ("general", 772.0)] {
+            self.click(x, 149.0).await;
+            self.shot(&format!("settings-{tab}")).await;
+        }
+        w.set_settings(Settings { languages: "xx".into(), ..w.get_settings() });
+        w.invoke_save_settings();
+        assert!(w.get_dialog() == Dialog::Settings && w.get_dialog_error() != "");
+        w.set_settings(Settings { languages: "de".into(), vocabulary: "FAU\nFan Fress -> Fentriss".into(), language: "de".into(), ..w.get_settings() });
+        w.invoke_save_settings();
+        self.fine();
+        let saved = std::fs::read_to_string(self.data.join("config/config.toml")).expect("settings");
+        println!("{saved}");
+        assert!(w.get_dialog() == Dialog::None && saved.contains("Fentriss") && !saved.contains("beam_size") && !saved.contains("model"));
+        self.shot("german").await;
+        w.window().set_size(slint::LogicalSize::new(960.0, 560.0));
+        w.invoke_select_line(1, false, false);
+        self.shot("small").await;
+        w.invoke_open_people();
+        w.set_person(0);
+        self.shot("small-people").await;
+        w.invoke_open_settings();
+        self.shot("small-settings").await;
+        self.app.open_setup();
+        self.shot("small-setup").await;
+        slint::quit_event_loop().expect("quit");
+    }
+}
+
+fn main() {
+    let out = PathBuf::from(std::env::args_os().nth(1).expect("usage: dialogs OUT-DIR"));
+    std::fs::create_dir_all(&out).expect("out-dir");
+    let data = tempfile::tempdir().expect("data");
+    let path = |name: &str| data.path().join(name);
+    session(&path("sessions"));
+    let people = Voiceprints::open(&path("voices.sqlite")).expect("people");
+    for name in ["Ann", "Ben", "Carla"] {
+        people.add_person(name, name != "Ben").expect("person");
+    }
+    let config = Config { sessions_dir: path("sessions").to_string_lossy().into_owned(), voiceprints: Some(path("voices.sqlite")), file: Some(path("config/config.toml")), ..Default::default() };
+    let app = App::new(config).expect("window");
+    app.window.show().expect("window");
+    let tour = Tour { app, out, data: data.path().to_path_buf() };
+    slint::spawn_local(async move { tour.run().await }).expect("start");
+    slint::run_event_loop().expect("event loop");
+}

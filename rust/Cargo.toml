@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = []
 # The desktop app, `tx gui`
-gui = ["dep:slint", "dep:slint-build", "dep:rfd"]
+gui = ["dep:slint", "dep:slint-build", "dep:rfd", "dep:cpal", "dep:sys-locale"]
 # whisper.cpp on the GPU
 vulkan = ["whisper-rs/vulkan"]
 metal = ["whisper-rs/metal"]
@@ -25,7 +25,7 @@ whisper-rs = "0.16"
 symphonia = { version = "0.6", features = ["all"] }
 rubato = "5"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 toml = "1"
 dirs = "6"
 anyhow = "1"
@@ -54,6 +54,9 @@ symphonia-adapter-libopus = "0.3"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 zip = { version = "9.10.1", default-features = false }
 base64 = "0.23.1"
+cpal = { version = "0.18.2", optional = true }
+toml_edit = "0.25.22"
+sys-locale = { version = "0.3", optional = true }
 
 [build-dependencies]
 slint-build = { version = "1.19", optional = true }
@@ -63,6 +66,10 @@ png = "0.18"
 
 [[example]]
 name = "shots"
+required-features = ["gui"]
+
+[[example]]
+name = "dialogs"
 required-features = ["gui"]
 
 # The native speech code is hopelessly slow without optimisation

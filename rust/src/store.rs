@@ -31,6 +31,49 @@ pub fn title(transcript: &Transcript, session: &Path) -> String {
     }
 }
 
+/// A transcript whose segments all have ids.
+pub fn load_numbered(path: &Path) -> Result<Transcript> {
+    let mut transcript = Transcript::load(path)?;
+    if transcript.segments.iter().any(|s| s.id.is_empty()) {
+        transcript.number_segments();
+        transcript.save(path)?;
+    }
+    Ok(transcript)
+}
+
+/// What the list shows about a session.
+pub struct Info {
+    pub path: PathBuf,
+    pub title: String,
+    pub seconds: f64,
+    pub speakers: usize,
+}
+
+/// None if the session cannot be read.
+pub fn info(session: &Path) -> Option<Info> {
+    #[derive(serde::Deserialize)]
+    struct End {
+        t1: f64,
+    }
+    #[derive(serde::Deserialize)]
+    struct Head {
+        #[serde(default)]
+        meta: serde_json::Map<String, Value>,
+        #[serde(default)]
+        speakers: Vec<serde::de::IgnoredAny>,
+        #[serde(default)]
+        segments: Vec<End>,
+    }
+    let head: Head = serde_json::from_slice(&std::fs::read(transcript_path(session)).ok()?).ok()?;
+    let title = head.meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).map(String::from);
+    Some(Info {
+        title: title.unwrap_or_else(|| session.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+        seconds: head.meta.get("duration_s").and_then(Value::as_f64).or(head.segments.last().map(|s| s.t1)).unwrap_or_default(),
+        speakers: head.speakers.len(),
+        path: session.into(),
+    })
+}
+
 /// The session folders, newest first.
 pub fn list(root: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> =
@@ -81,11 +124,19 @@ pub struct Transcribed {
 pub fn transcribe(file: &Path, config: &Config, diarize: bool, speakers: Option<usize>, progress: Progress) -> Result<Transcribed> {
     let samples = audio::load(file)?;
     progress(pipeline::Stage::Diarize, 0.0)?;
-    let mut engines = Engines::load(config, diarize)?;
-    let mut transcript = engines.transcribe(&samples, speakers, progress)?;
     let source = std::path::absolute(file)?.to_string_lossy().into_owned();
-    transcript.meta.insert("title".into(), json!(stem(file)));
-    transcript.meta.insert("source".into(), json!(source));
+    let engines = Engines::load(config, diarize)?;
+    let title = json!(stem(file));
+    run(engines, samples, config, speakers, progress, |t| {
+        t.meta.insert("title".into(), title);
+        t.meta.insert("source".into(), json!(source));
+    })
+}
+
+/// `prepare` gets the transcript before its speakers are compared with known people.
+fn run(mut engines: Engines, samples: Vec<f32>, config: &Config, speakers: Option<usize>, progress: Progress, prepare: impl FnOnce(&mut Transcript)) -> Result<Transcribed> {
+    let mut transcript = engines.transcribe(&samples, speakers, progress)?;
+    prepare(&mut transcript);
     transcript.meta.insert("asr_model".into(), json!(config.asr.model));
     let channels = [(String::new(), samples)];
     let mut done = Transcribed { samples: Vec::new(), transcript, exemplars: None, matches: Vec::new(), warning: None };
@@ -94,6 +145,31 @@ pub fn transcribe(file: &Path, config: &Config, diarize: bool, speakers: Option<
     }
     let [(_, samples)] = channels;
     Ok(Transcribed { samples, ..done })
+}
+
+/// Transcribes a session's recording again, with the settings of today. The old transcript
+/// is kept in `versions/`; names given to speakers stay. Returns a warning, if any.
+pub fn refine(session: &Path, config: &Config, speakers: Option<usize>, progress: Progress) -> Result<Option<String>> {
+    let path = transcript_path(session);
+    let old = Transcript::load(&path)?;
+    let mut channels = recording(session)?;
+    anyhow::ensure!(channels.len() == 1, "This session has several channels, which only the Python app can transcribe again so far");
+    progress(pipeline::Stage::Diarize, 0.0)?;
+    let done = run(Engines::load(config, true)?, channels.remove(0).1, config, speakers, progress, |new| {
+        new.take_speakers_of(&old);
+        let mut meta = old.meta.clone();
+        meta.extend(std::mem::take(&mut new.meta));
+        meta.insert("refined".into(), json!(true));
+        new.meta = meta;
+    })?;
+    keep_version(&path)?;
+    // The old voices belong to the old lines
+    Exemplars::forget(session)?;
+    if let Some(exemplars) = &done.exemplars {
+        exemplars.save(session)?;
+    }
+    done.transcript.save(&path)?;
+    Ok(done.warning)
 }
 
 fn recognise(engines: &Engines, channels: &identity::Channels, config: &Config, done: &mut Transcribed) -> Result<()> {
@@ -199,6 +275,8 @@ mod tests {
         assert_ne!(first, second);
         assert!(first.join("audio.flac").is_file() && !second.join("audio.flac").exists());
         assert_eq!(list(root.path()).len(), 2);
+        let shown = info(&second).unwrap();
+        assert_eq!((shown.seconds, shown.speakers, shown.title), (1.0, 0, second.file_name().unwrap().to_string_lossy().into_owned()));
         let back = Transcript::load(&transcript_path(&first)).unwrap();
         assert_eq!(back.segments, done.transcript.segments);
         assert_eq!(recording(&first).unwrap()[0].1.len(), 1600);

@@ -1,22 +1,18 @@
-import { ListView, LineEdit, CheckBox } from "std-widgets.slint";
+import { ListView, LineEdit, ComboBox, Slider } from "std-widgets.slint";
 import { Theme, Card, TextButton } from "theme.slint";
+import { Dialog, SpeakerRow, PersonRow, Settings, Names, NameDialog, JoinDialog, LineDialog, CountDialog, PeopleDialog, SettingsDialog, SetupDialog } from "dialogs.slint";
+
+export { Dialog, SpeakerRow, PersonRow, Settings, Names }
 
 export struct SessionRow {
     title: string,
     when: string,
-}
-
-export struct SpeakerRow {
-    id: string,
-    voice: int,
-    // empty: nobody has named them
-    name: string,
-    // of the speech, in percent
-    share: int,
-    suggestion: string,
+    length: string,
+    speakers: int,
 }
 
 export struct Line {
+    id: string,
     time: string,
     // whether the speaker is shown, and the name, empty as above
     heading: bool,
@@ -24,103 +20,15 @@ export struct Line {
     // 1, 2, ...; 0: unknown
     voice: int,
     text: string,
-}
-
-global Names {
-    pure public function of(name: string, voice: int) -> string {
-        name == "" ? @tr("Speaker {}", voice) : name
-    }
-}
-
-// Asks who a speaker is
-component NameDialog inherits Rectangle {
-    in property <SpeakerRow> speaker;
-    in property <bool> may-learn;
-    callback done(name: string, learn: bool);
-    callback close();
-    property <bool> complete: input.text != "" && (!learn.checked || consent.checked);
-    background: #00000080;
-    // The window below must not react
-    TouchArea { }
-    init => {
-        input.focus();
-    }
-    FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                root.close();
-                return accept;
-            }
-            return reject;
-        }
-        Card {
-            width: 440px;
-            height: content.preferred-height;
-            content := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-                Text {
-                    text: @tr("Who is {}?", Names.of(root.speaker.name, root.speaker.voice));
-                    color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-                input := LineEdit {
-                    placeholder-text: @tr("Name");
-                    text: root.speaker.suggestion != "" ? root.speaker.suggestion : root.speaker.name;
-                    accepted => {
-                        if (root.complete) {
-                            root.done(self.text, learn.checked);
-                        }
-                    }
-                }
-                learn := CheckBox {
-                    text: @tr("Recognise this voice in future");
-                    checked: root.may-learn;
-                    enabled: root.may-learn;
-                }
-                consent := CheckBox {
-                    text: @tr("The person agreed to storing their voiceprint");
-                    enabled: learn.checked;
-                }
-                Text {
-                    text: root.may-learn
-                        ? @tr("Voiceprints are biometric data. They stay on this computer. Delete them with: tx speakers delete")
-                        : @tr("Storing voiceprints is turned off in the settings.");
-                    color: Theme.muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    TextButton {
-                        text: @tr("Cancel");
-                        clicked => {
-                            root.close();
-                        }
-                    }
-                    TextButton {
-                        text: @tr("Save");
-                        primary: true;
-                        enabled: root.complete;
-                        clicked => {
-                            root.done(input.text, learn.checked);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    selected: bool,
 }
 
 export component AppWindow inherits Window {
     title: @tr("Transcribe");
     preferred-width: 1080px;
     preferred-height: 720px;
-    min-width: 860px;
-    min-height: 420px;
+    min-width: 960px;
+    min-height: 560px;
     background: Theme.window;
 
     in property <[SessionRow]> sessions;
@@ -143,8 +51,35 @@ export component AppWindow inherits Window {
     in property <string> missing-size;
     // voiceprints may be stored
     in property <bool> may-learn;
-    // the speaker in `speakers` who is being named, or -1
-    in-out property <int> naming: -1;
+    in-out property <Dialog> dialog;
+    in property <string> dialog-error;
+    // the speaker in `speakers` whom the dialog is about
+    in-out property <int> speaker;
+    in property <[string]> other-speakers;
+    // everyone in `speakers`, and someone new
+    in property <[string]> assignable;
+    in property <int> selected-lines;
+    in property <string> line-text;
+    in property <string> count-file;
+    in property <bool> again;
+    in property <[PersonRow]> people;
+    in property <[string]> people-names;
+    in-out property <int> person: -1;
+    in-out property <Settings> settings;
+    in property <[string]> models;
+    in property <string> saved-in;
+    in property <int> cores;
+    in property <string> recommended;
+    in property <[string]> setup-sizes;
+
+    // playing
+    in property <bool> playing;
+    in property <bool> loading-audio;
+    in-out property <float> position;
+    in property <float> seconds;
+    in property <string> clock;
+    // the line that is heard, or -1
+    in property <int> heard: -1;
 
     callback select(int);
     callback transcribe-file();
@@ -154,6 +89,31 @@ export component AppWindow inherits Window {
     callback name-speaker(id: string, name: string, learn: bool);
     // to "Is this ...?"
     callback answer(id: string, name: string, yes: bool);
+    callback open-join(speaker: int);
+    callback join(other: int);
+    callback select-line(line: int, add: bool, range: bool);
+    callback clear-selection();
+    // to one in `assignable`; the name is for someone new
+    callback assign(speaker: int, name: string);
+    callback open-line(line: int);
+    callback set-text(text: string);
+    callback open-again();
+    callback start-transcription(speakers: int);
+    callback export(format: string);
+    callback play();
+    callback play-from(line: int);
+    callback seek(seconds: float);
+    callback open-people();
+    callback rename-person(id: int, name: string);
+    callback merge-people(keep: int, drop: int);
+    callback set-consent(id: int, given: bool);
+    callback delete-person(id: int);
+    callback learn-from-file(name: string, consent: bool);
+    callback open-settings();
+    callback browse-sessions();
+    callback save-settings();
+    callback finish-setup();
+
 
     HorizontalLayout {
         padding: 16px;
@@ -206,9 +166,10 @@ export component AppWindow inherits Window {
                                 overflow: elide;
                             }
                             Text {
-                                text: session.when;
+                                text: (session.when == "" ? "" : session.when + " · ") + session.length + " · " + @tr("{n} speaker" | "{n} speakers" % session.speakers);
                                 color: Theme.muted;
                                 font-size: 12px;
+                                overflow: elide;
                             }
                         }
                         touch := TouchArea {
@@ -216,6 +177,24 @@ export component AppWindow inherits Window {
                                 root.select(i);
                             }
                         }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                TextButton {
+                    horizontal-stretch: 1;
+                    text: @tr("People…");
+                    clicked => {
+                        root.open-people();
+                    }
+                }
+                TextButton {
+                    horizontal-stretch: 1;
+                    text: @tr("Settings…");
+                    enabled: !root.running;
+                    clicked => {
+                        root.open-settings();
                     }
                 }
             }
@@ -328,20 +307,48 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 spacing: 12px;
                 HorizontalLayout {
-                    spacing: 12px;
-                    Text {
-                        text: root.heading;
-                        color: Theme.text;
-                        font-size: 20px;
-                        font-weight: 700;
-                        overflow: elide;
+                    spacing: 8px;
+                    VerticalLayout {
                         horizontal-stretch: 1;
+                        alignment: center;
+                        Text {
+                            text: root.heading;
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.length + " · " + @tr("{n} speaker" | "{n} speakers" % root.speakers.length);
+                            color: Theme.muted;
+                            font-size: 12px;
+                        }
                     }
-                    Text {
-                        text: root.length + " · " + @tr("{n} speaker" | "{n} speakers" % root.speakers.length);
-                        color: Theme.muted;
-                        font-size: 13px;
-                        vertical-alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: @tr("Transcribe again…");
+                            enabled: !root.running && root.missing == "";
+                            clicked => {
+                                root.open-again();
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        format := ComboBox {
+                            width: 84px;
+                            model: ["txt", "md", "srt", "vtt", "json"];
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: @tr("Export…");
+                            clicked => {
+                                root.export(format.current-value);
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -349,40 +356,79 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Card {
                         horizontal-stretch: 1;
-                        ListView {
+                        property <int> heard: root.heard;
+                        changed heard => {
+                            if (self.heard >= 0) {
+                                transcript.ensure-row-visible(self.heard, ScrollBehavior.smooth);
+                            }
+                        }
+                        transcript := ListView {
                             x: 8px;
                             y: 8px;
                             width: parent.width - 16px;
                             height: parent.height - 16px;
-                            for line in root.lines: HorizontalLayout {
-                                padding: 8px;
-                                spacing: 14px;
-                                Text {
-                                    width: 62px;
-                                    text: line.time;
-                                    color: Theme.muted;
-                                    font-size: 12px;
+                            for line[i] in root.lines: Rectangle {
+                                height: content.preferred-height;
+                                border-radius: 7px;
+                                background: line.selected ? Theme.selection : i == root.heard ? Theme.hover : transparent;
+                                accessible-role: list-item;
+                                accessible-label: line.text;
+                                accessible-item-selected: line.selected;
+                                accessible-action-default => {
+                                    root.select-line(i, false, false);
                                 }
-                                VerticalLayout {
-                                    spacing: 2px;
-                                    if line.heading: Text {
-                                        text: Names.of(line.speaker, line.voice);
-                                        color: Theme.voice(line.voice);
-                                        font-size: 13px;
-                                        font-weight: 700;
+                                TouchArea {
+                                    property <bool> add;
+                                    property <bool> range;
+                                    pointer-event(event) => {
+                                        self.add = event.modifiers.control || event.modifiers.meta;
+                                        self.range = event.modifiers.shift;
                                     }
+                                    clicked => {
+                                        root.select-line(i, self.add, self.range);
+                                    }
+                                    double-clicked => {
+                                        if (!root.running) {
+                                            root.open-line(i);
+                                        }
+                                    }
+                                }
+                                content := HorizontalLayout {
+                                    padding: 8px;
+                                    spacing: 14px;
                                     Text {
-                                        text: line.text;
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        wrap: word-wrap;
+                                        width: 62px;
+                                        text: line.time;
+                                        color: time.has-hover ? Theme.accent : Theme.muted;
+                                        font-size: 12px;
+                                        time := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.play-from(i);
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        if line.heading: Text {
+                                            text: Names.of(line.speaker, line.voice);
+                                            color: Theme.voice(line.voice);
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                        }
+                                        Text {
+                                            text: line.text;
+                                            color: Theme.text;
+                                            font-size: 14px;
+                                            wrap: word-wrap;
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                     if root.speakers.length > 0: Card {
-                        width: 220px;
+                        width: 236px;
                         ListView {
                             x: 6px;
                             y: 6px;
@@ -419,6 +465,7 @@ export component AppWindow inherits Window {
                                     alignment: start;
                                     spacing: 6px;
                                     if speaker.suggestion != "": TextButton {
+                                        small: true;
                                         text: @tr("Yes");
                                         primary: true;
                                         enabled: !root.running;
@@ -427,6 +474,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if speaker.suggestion != "": TextButton {
+                                        small: true;
                                         text: @tr("No");
                                         enabled: !root.running;
                                         clicked => {
@@ -434,10 +482,20 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if speaker.suggestion == "": TextButton {
+                                        small: true;
                                         text: speaker.name == "" ? @tr("Name…") : @tr("Change…");
                                         enabled: !root.running;
                                         clicked => {
-                                            root.naming = i;
+                                            root.speaker = i;
+                                            root.dialog = Dialog.name;
+                                        }
+                                    }
+                                    if root.speakers.length > 1: TextButton {
+                                        small: true;
+                                        text: @tr("Join…");
+                                        enabled: !root.running;
+                                        clicked => {
+                                            root.open-join(i);
                                         }
                                     }
                                 }
@@ -445,21 +503,198 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.selected-lines > 0: Card {
+                    HorizontalLayout {
+                        padding: 8px;
+                        padding-left: 14px;
+                        spacing: 8px;
+                        Text {
+                            text: @tr("{n} line said by" | "{n} lines said by" % root.selected-lines);
+                            color: Theme.text;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        who := ComboBox {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            model: root.assignable;
+                            enabled: !root.running;
+                        }
+                        if who.current-index == root.speakers.length: LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 100px;
+                            placeholder-text: @tr("Name");
+                            text <=> someone.text;
+                        }
+                        someone := Rectangle {
+                            width: 0px;
+                            property <string> text;
+                        }
+                        TextButton {
+                            text: @tr("Assign");
+                            primary: true;
+                            enabled: !root.running && (who.current-index < root.speakers.length || someone.text != "");
+                            clicked => {
+                                root.assign(who.current-index, someone.text);
+                            }
+                        }
+                        if root.selected-lines == 1: TextButton {
+                            text: @tr("Edit text…");
+                            enabled: !root.running;
+                            clicked => {
+                                root.open-line(-1);
+                            }
+                        }
+                        TextButton {
+                            text: "✕";
+                            accessible-label: @tr("Close");
+                            clicked => {
+                                root.clear-selection();
+                            }
+                        }
+                    }
+                }
+                Card {
+                    HorizontalLayout {
+                        padding: 8px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        TextButton {
+                            width: 96px;
+                            text: root.playing ? @tr("Pause") : @tr("Play");
+                            enabled: !root.loading-audio;
+                            clicked => {
+                                root.play();
+                            }
+                        }
+                        Slider {
+                            maximum: max(root.seconds, 0.1);
+                            value <=> root.position;
+                            changed(value) => {
+                                root.seek(value);
+                            }
+                        }
+                        Text {
+                            text: root.loading-audio ? @tr("Loading…") : root.clock + " / " + root.length;
+                            color: Theme.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
             }
         }
     }
 
-    if root.naming >= 0 && root.naming < root.speakers.length: NameDialog {
+    if root.dialog == Dialog.name && root.speaker < root.speakers.length: NameDialog {
         width: root.width;
         height: root.height;
-        speaker: root.speakers[root.naming];
+        speaker: root.speakers[root.speaker];
         may-learn: root.may-learn;
         close => {
-            root.naming = -1;
+            root.dialog = Dialog.none;
         }
         done(name, learn) => {
-            root.name-speaker(root.speakers[root.naming].id, name, learn);
-            root.naming = -1;
+            root.dialog = Dialog.none;
+            root.name-speaker(root.speakers[root.speaker].id, name, learn);
+        }
+    }
+    if root.dialog == Dialog.join && root.speaker < root.speakers.length: JoinDialog {
+        width: root.width;
+        height: root.height;
+        speaker: root.speakers[root.speaker];
+        others: root.other-speakers;
+        close => {
+            root.dialog = Dialog.none;
+        }
+        done(other) => {
+            root.dialog = Dialog.none;
+            root.join(other);
+        }
+    }
+    if root.dialog == Dialog.line: LineDialog {
+        width: root.width;
+        height: root.height;
+        text: root.line-text;
+        close => {
+            root.dialog = Dialog.none;
+        }
+        done(text) => {
+            root.dialog = Dialog.none;
+            root.set-text(text);
+        }
+    }
+    if root.dialog == Dialog.count: CountDialog {
+        width: root.width;
+        height: root.height;
+        file: root.count-file;
+        again: root.again;
+        close => {
+            root.dialog = Dialog.none;
+        }
+        done(speakers) => {
+            root.dialog = Dialog.none;
+            root.start-transcription(speakers);
+        }
+    }
+    if root.dialog == Dialog.people: PeopleDialog {
+        width: root.width;
+        height: root.height;
+        error: root.dialog-error;
+        people: root.people;
+        names: root.people-names;
+        may-learn: root.may-learn && root.missing == "";
+        busy: root.running;
+        current <=> root.person;
+        close => {
+            root.dialog = Dialog.none;
+        }
+        rename(id, name) => {
+            root.rename-person(id, name);
+        }
+        merge(keep, drop) => {
+            root.merge-people(keep, drop);
+        }
+        consent(id, given) => {
+            root.set-consent(id, given);
+        }
+        delete(id) => {
+            root.delete-person(id);
+        }
+        learn(name, consent) => {
+            root.learn-from-file(name, consent);
+        }
+    }
+    if root.dialog == Dialog.settings: SettingsDialog {
+        width: root.width;
+        height: root.height;
+        error: root.dialog-error;
+        settings <=> root.settings;
+        models: root.models;
+        saved-in: root.saved-in;
+        close => {
+            root.dialog = Dialog.none;
+        }
+        browse => {
+            root.browse-sessions();
+        }
+        save => {
+            root.save-settings();
+        }
+    }
+    if root.dialog == Dialog.setup: SetupDialog {
+        width: root.width;
+        height: root.height;
+        error: root.dialog-error;
+        settings <=> root.settings;
+        cores: root.cores;
+        recommended: root.recommended;
+        sizes: root.setup-sizes;
+        close => {
+            root.dialog = Dialog.none;
+        }
+        save => {
+            root.finish-setup();
         }
     }
 }

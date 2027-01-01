@@ -60,7 +60,7 @@ pub const ASSETS: [Asset; 4] = [
 ];
 
 /// Download sizes of the usual Whisper models in MB.
-const WHISPER_MB: [(&str, u32); 9] = [
+pub const WHISPER_MB: [(&str, u32); 9] = [
     ("tiny", 78),
     ("base", 148),
     ("small", 488),

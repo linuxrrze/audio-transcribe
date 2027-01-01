@@ -12,7 +12,7 @@ used side by side and compared, also with the benchmark suite's data.
     cargo build --release --features gui   # with the window (`tx gui`)
 
 Needs a C++ compiler and CMake (for whisper.cpp); on Linux the window also needs
-`pkg-config` and `libfontconfig1-dev`. The first build downloads sherpa-onnx's library from
+`pkg-config`, `libfontconfig1-dev` and `libasound2-dev`. The first build downloads sherpa-onnx's library from
 GitHub (or set `SHERPA_ONNX_LIB_DIR`). GPU: add the feature `vulkan`, `metal` or `cuda`
 (not tried yet).
 
@@ -31,7 +31,7 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | PyAV (FFmpeg) | `symphonia`, libopus and `rubato`, `audio.rs` |
 | model download from Hugging Face and GitHub | the same files with `ureq`, `models.rs` |
 | voiceprints: `sqlite3`, NumPy | the same database (`rusqlite`) and `exemplars.npz`, `voiceprints.rs`, `identity.rs`, `npz.rs` |
-| PySide6 | Slint, `gui.rs` and `ui/` |
+| PySide6 | Slint, `gui.rs` and `ui/`; playing: `cpal`, `player.rs` |
 | gettext | Slint's bundled translations, `lang/` |
 
 ## Status
@@ -39,16 +39,20 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | | |
 |---|---|
 | Transcribing files: speakers, languages, second speaker pass, vocabulary | works |
-| Sessions (same format), text and JSON export | works |
-| Window: list and read sessions, transcribe a file; English and German | works |
+| Sessions (same format); export as txt, md, srt, vtt, json | works |
+| Transcribing a session again (`tx refine`, and in the window); sessions with several channels | works; several channels to do |
+| Window: sessions, transcribing a file, English and German | works |
+| Window: correcting text and speakers, joining speakers, vocabulary, settings | works |
+| Window: playing, following the line that is heard | works with ALSA's file output; not heard on a real sound card yet |
+| First-run setup: choosing a model for the computer, languages | works |
+| Window: known people: rename, join, consent, delete, learn from a recording | works |
+| Window: notes about people, single voiceprints, import and export of voiceprints | to do (`tx speakers` has import and export) |
 | Model download: command line and window | works |
 | Opus (WebM, Ogg voice messages), mono and stereo | works |
 | Opus with more than two channels, AMR, WMA | to do: there is no decoder for them here |
-| First-run setup: choosing a model for the computer, languages | to do, with the settings |
 | Known speakers: naming, recognising, suggestions, joining split speakers; `tx speakers` | works |
 | Encrypted voiceprints (`speakers.encrypt_voiceprints`) | to do: with it on, nothing is stored, and encrypted ones are not read |
-| Managing known people in the window; learning a voice from the microphone | to do |
-| Editing and playing in the window, joining and correcting speakers, settings, other exports | to do |
+| Learning a voice from the microphone | to do |
 | Live transcription: microphone, system and application audio | to do, the largest part |
 | Packages (deb, Windows, macOS) | to do |
 
@@ -70,11 +74,18 @@ four names given were right; the other two speakers stayed unnamed.
 
 ## Next steps
 
-1. The window: editing, playing, known people, settings and first-run setup, exports.
-2. Live transcription. whisper.cpp was slower than faster-whisper here on the CPU (8.2 s
+1. Live transcription. whisper.cpp was slower than faster-whisper here on the CPU (8.2 s
    against 4.0 s until text appears, `../docs/BENCHMARKS.md`); `ct2rs`, which runs the
    faster-whisper models, is the alternative to try first.
-3. Packages, then the benchmark suite on both versions to decide about switching.
+2. Packages, then the benchmark suite on both versions to decide about switching.
+
+## Trying the window without a screen
+
+    xvfb-run -a cargo run --release --features gui --example dialogs -- out-dir
+    xvfb-run -a cargo run --release --features gui --example shots -- talk.mp3 out-dir
+
+Both save screenshots and check what happens; neither touches your sessions, settings or
+known people. `dialogs` uses a made-up session and needs no models, `shots` transcribes.
 
 ## Traps
 
@@ -84,3 +95,5 @@ four names given were right; the other two speakers stayed unnamed.
 - whisper.cpp is built for the processor of the building computer (`GGML_NATIVE`). Packages
   must turn that off and choose a common set of instructions, or they crash elsewhere.
 - sherpa-onnx cannot be stopped while it looks for speakers: cancelling waits for it.
+- `config.toml` belongs to both apps, and the Python app refuses settings it does not know:
+  save only what it has. `Config::save` changes what differs and leaves the rest alone.

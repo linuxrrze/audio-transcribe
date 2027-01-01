@@ -8,6 +8,7 @@ pub mod bandwidth;
 pub mod cluster;
 pub mod config;
 pub mod diarize;
+pub mod editing;
 pub mod export;
 #[cfg(feature = "gui")]
 pub mod gui;
@@ -16,6 +17,8 @@ pub mod model;
 pub mod models;
 pub mod npz;
 pub mod pipeline;
+#[cfg(feature = "gui")]
+pub mod player;
 pub mod resegment;
 pub mod store;
 pub mod vad;

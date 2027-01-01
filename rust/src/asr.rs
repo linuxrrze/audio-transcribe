@@ -25,6 +25,11 @@ const WINDOW_S: f64 = 28.0; // speech per call (Whisper's window is 30 s)
 const MAX_PROMPT_TOKENS: usize = 220; // whisper.cpp keeps the last 223
 
 /// Whisper copies the style of its prompt: this one has capitals and punctuation.
+/// Whether Whisper knows a language, by its code such as "de".
+pub fn knows(language: &str) -> bool {
+    language.len() <= 3 && whisper_rs::get_lang_id(language).is_some()
+}
+
 fn style_prompt(language: &str) -> Option<&'static str> {
     match language {
         "de" => Some("Hallo zusammen. Also, dann fangen wir an."),

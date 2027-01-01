@@ -210,6 +210,17 @@ struct MetaItem {
 }
 
 impl Exemplars {
+    /// Deletes those stored with a session.
+    pub fn forget(session: &Path) -> Result<()> {
+        for name in [EXEMPLARS, EXEMPLARS_ENCRYPTED] {
+            let path = session.join(name);
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn save(&self, session: &Path) -> Result<()> {
         let item = |e: &Exemplar| MetaItem { speaker_id: e.speaker.clone(), duration: e.seconds, segment_id: e.segment.clone(), channel_type: e.kind };
         let meta = Meta { model_id: self.model.clone(), items: self.items.iter().map(item).collect() };

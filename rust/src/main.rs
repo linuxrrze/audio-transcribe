@@ -4,11 +4,12 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use transcribe::config::Config;
 use transcribe::model::Transcript;
 use transcribe::pipeline::Stage;
-use transcribe::{export, identity, models, store};
+use transcribe::export::Format;
+use transcribe::{identity, models, store};
 
 /// Local transcription with speaker identification.
 #[derive(Parser)]
@@ -16,12 +17,6 @@ use transcribe::{export, identity, models, store};
 struct Cli {
     #[command(subcommand)]
     command: Command,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Format {
-    Txt,
-    Json,
 }
 
 #[derive(Subcommand)]
@@ -52,6 +47,14 @@ enum Command {
         /// Do not store a session
         #[arg(long)]
         no_save_session: bool,
+    },
+    /// Transcribe a session's recording again, with the settings of today
+    Refine {
+        /// Session folder
+        session: PathBuf,
+        /// Number of speakers, if known
+        #[arg(short, long, value_parser = clap::value_parser!(u8).range(1..))]
+        speakers: Option<u8>,
     },
     /// The models for speech recognition and speakers
     Models {
@@ -108,6 +111,12 @@ fn main() -> Result<()> {
                 eprintln!("Session: {}", dir.display());
             }
             emit(&done.transcript, format, out.as_deref())
+        }
+        Command::Refine { session, speakers } => {
+            let config = Config::load()?;
+            download(&models::missing(&config, true)?)?;
+            store::refine(&session, &config, speakers.map(usize::from), &mut show)?.iter().for_each(|warning| eprintln!("{warning}"));
+            Ok(())
         }
         Command::Models { command: ModelsCommand::List } => list_models(),
         Command::Models { command: ModelsCommand::Download { names } } => {
@@ -190,10 +199,7 @@ fn show(stage: Stage, share: f64) -> Result<()> {
 }
 
 fn emit(transcript: &Transcript, format: Format, out: Option<&Path>) -> Result<()> {
-    let text = match format {
-        Format::Txt => export::txt(transcript),
-        Format::Json => export::json(transcript)?,
-    };
+    let text = format.render(transcript)?;
     match out {
         Some(path) => Ok(std::fs::write(path, text)?),
         None => Ok(std::io::stdout().write_all(text.as_bytes())?),
