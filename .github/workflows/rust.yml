@@ -31,6 +31,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -61,6 +62,7 @@ jobs:
   deb:
     # The oldest supported Ubuntu: the program needs the glibc it was built with, or a newer one
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,6 +94,7 @@ jobs:
   install:
     needs: deb
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -119,6 +122,7 @@ jobs:
 
   windows:
     runs-on: windows-2022
+    timeout-minutes: 60
     steps:
       # The scripts as they are in the repository
       - run: git config --global core.autocrlf false
@@ -158,6 +162,7 @@ jobs:
 
   macos:
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -178,7 +183,6 @@ jobs:
         run: |
           python3 -m venv venv
           venv/bin/pip install --quiet keyring
-          # The process of this workflow has no window to ask the user in
           packaging/check-keyring.sh unpacked/Transcribe.app/Contents/MacOS/tx venv/bin/python
       - name: The helper for single applications
         run: unpacked/Transcribe.app/Contents/MacOS/transcribe-audiotap --list
