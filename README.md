@@ -421,7 +421,7 @@ no other source uses that key.
 
 **Moving from the former repository:** up to 0.1.0 the apt repository was part of this
 project's GitHub releases. It gets no more updates, and `apt update` reports an error for it
-from the next release on. Remove it, then add the new one as above; the installed package
+since 0.2.0. Remove it, then add the new one as above; the installed package
 stays and is updated from there:
 
 ```sh

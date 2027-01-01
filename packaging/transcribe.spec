@@ -49,7 +49,7 @@ if MAC:
     app = BUNDLE(  # noqa: F821
         coll, name="Transcribe.app", bundle_identifier="org.transcribe.desktop",
         info_plist={
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": "0.2.0",
             "NSMicrophoneUsageDescription":
                 "Transcribe records your microphone to create a local transcript.",
             "NSAudioCaptureUsageDescription":
