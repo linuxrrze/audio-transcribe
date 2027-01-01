@@ -65,12 +65,23 @@ cpal = "0.18.2"
 ctrlc = { version = "3.5", features = ["termination"] }
 toml_edit = "0.25.22"
 sys-locale = { version = "0.3", optional = true }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+hmac = "0.13"
+clap_complete = "4"
+getrandom = "0.4"
 
 [build-dependencies]
 slint-build = { version = "1.19", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native", "apple-native"] }
 
 [dev-dependencies]
 png = "0.18"
@@ -100,6 +111,8 @@ license-file = ["packaging/linux/copyright", "0"]
 depends = "$auto, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libegl1, libgl1"
 # pactl and parec: what the computer plays, and single applications
 recommends = "pulseaudio-utils, xdg-desktop-portal"
+# Reads audio files that the program itself cannot
+suggests = "ffmpeg"
 changelog = "target/package/changelog"
 conflicts = "transifex-client"
 section = "sound"
@@ -119,5 +132,8 @@ assets = [
     ["packaging/linux/transcribe.desktop", "usr/share/applications/", "644"],
     ["assets/transcribe.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["target/package/THIRD-PARTY.txt", "usr/share/doc/transcribe/", "644"],
+    ["target/package/tx.bash", "usr/share/bash-completion/completions/tx", "644"],
+    ["target/package/tx.zsh", "usr/share/zsh/vendor-completions/_tx", "644"],
+    ["target/package/tx.fish", "usr/share/fish/vendor_completions.d/tx.fish", "644"],
     ["packaging/linux/lintian-overrides", "usr/share/lintian/overrides/transcribe", "644"],
 ]

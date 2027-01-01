@@ -166,7 +166,7 @@ pub fn refine(session: &Path, config: &Config, speakers: Option<usize>, progress
     // The old voices belong to the old lines
     Exemplars::forget(session)?;
     if let Some(exemplars) = &done.exemplars {
-        exemplars.save(session)?;
+        exemplars.save(session, config.speakers.encrypt_voiceprints)?;
     }
     done.transcript.save(&path)?;
     Ok(done.warning)
@@ -253,12 +253,13 @@ pub(crate) fn recognise(embed: &mut dyn FnMut(&[f32]) -> Result<Vec<f32>>, chann
     }
     let mut result = Ok(());
     if settings.identify_known {
-        let found = config.voiceprints().and_then(|p| Voiceprints::open(&p)).and_then(|db| identity::identify(&mut done.transcript, &mut exemplars, settings, &db));
+        let found = Voiceprints::of(config).and_then(|db| identity::identify(&mut done.transcript, &mut exemplars, settings, &db));
         result = found.map(|matches| done.matches = matches).context("Known people were not recognised");
     }
     // also if that failed: it can be done again later
     if settings.store_voiceprints {
-        match identity::may_store(settings) {
+        // Without a key it must not fail at the end, when the transcript is to be stored
+        match if settings.encrypt_voiceprints { Voiceprints::of(config).and_then(|db| db.cipher()).map(drop) } else { Ok(()) } {
             Ok(()) => done.exemplars = Some(exemplars),
             Err(e) => result = result.and(Err(e.context("The voices were not stored with the session"))),
         }
@@ -284,7 +285,7 @@ pub fn save(file: &Path, done: &Transcribed, config: &Config, keep_audio: bool) 
 pub(crate) fn write(dir: &Path, done: &Transcribed, config: &Config) -> Result<()> {
     let transcript = &done.transcript;
     if let Some(exemplars) = &done.exemplars {
-        exemplars.save(dir)?;
+        exemplars.save(dir, config.speakers.encrypt_voiceprints)?;
     }
     let mut meta = toml::Table::new();
     let mut set = |key: &str, value: &str| meta.insert(key.into(), value.into());

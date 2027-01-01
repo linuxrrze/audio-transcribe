@@ -175,7 +175,7 @@ pub fn session(dir: &Path, change: impl FnOnce(&mut Transcript) -> Result<Edit>)
         let affected: Vec<String> = before.iter().filter(|(id, speaker)| touched(id) && !stays(id, speaker)).filter_map(|b| b.1.clone()).collect();
         follow(&mut exemplars, &edit, &affected);
         if exemplars != old {
-            exemplars.save(dir)?;
+            exemplars.save(dir, Exemplars::encrypted(dir))?;
         }
     }
     transcript.save(&path)
@@ -255,7 +255,7 @@ mod tests {
         let stored = Exemplars { model: "m".into(), items: vec![voice("S1", "a"), voice("S1", ""), voice("S2", "b"), voice("S2", "")] };
         let left = |change: &dyn Fn(&mut Transcript) -> Result<Edit>| -> Vec<(String, String)> {
             transcript().save(&dir.path().join(store::TRANSCRIPT)).unwrap();
-            stored.save(dir.path()).unwrap();
+            stored.save(dir.path(), false).unwrap();
             session(dir.path(), change).unwrap();
             Exemplars::load(dir.path()).unwrap().unwrap().items.into_iter().map(|e| (e.speaker, e.segment)).collect()
         };

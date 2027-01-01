@@ -28,10 +28,11 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | sherpa-onnx (speakers, voice embeddings) | the same library and models (`sherpa-onnx`), `diarize.rs` |
 | sherpa-onnx `FastClustering` | not in its Rust interface: `kodama`, `cluster.rs` |
 | Silero VAD from faster-whisper | Silero in whisper.cpp, same rules for regions, `vad.rs` |
-| PyAV (FFmpeg) | `symphonia`, libopus and `rubato`, `audio.rs` |
+| PyAV (FFmpeg) | `symphonia`, libopus and `rubato`; an installed program `ffmpeg` for the rest, `audio.rs` |
 | model download from Hugging Face and GitHub | the same files with `ureq`, `models.rs` |
 | voiceprints: `sqlite3`, NumPy | the same database (`rusqlite`) and `exemplars.npz`, `voiceprints.rs`, `identity.rs`, `npz.rs` |
-| PortAudio; WASAPI loopback; a helper program on macOS | `cpal`, which records outputs, too; on Linux `parec` for all, `live/capture.rs`, `live/pulse.rs` |
+| PortAudio; WASAPI loopback; a helper program on macOS | `cpal`, which records outputs, too; on Linux `parec` for all; on macOS the same helper for single applications; `live/capture.rs`, `pulse.rs`, `tap.rs` |
+| `cryptography` (Fernet), `keyring` | the same format with `aes`, `cbc`, `hmac`, and the same entry in the keyring (`secret-service`, `keyring`), `crypto.rs` |
 | `live/`, `asr/streaming.py`, `speakers/live_tracker.py` | `live/` |
 | PySide6 | Slint, `gui.rs` and `ui/`; playing: `cpal`, `player.rs` |
 | gettext | Slint's bundled translations, `lang/` |
@@ -46,18 +47,19 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | Window: sessions, transcribing a file, English and German | works |
 | Window: correcting text and speakers, joining speakers, vocabulary, settings | works |
 | Window: playing, following the line that is heard | works with ALSA's file output; not heard on a real sound card yet |
-| First-run setup: choosing a model for the computer, languages | works |
-| Window: known people: rename, join, consent, delete, learn from a recording | works |
-| Window: notes about people, single voiceprints, import and export of voiceprints | to do (`tx speakers` has import and export) |
+| First-run setup in the window and as `tx setup`: models for the computer, languages | works |
+| Window: known people: add, rename, join, consent, notes, single voiceprints, delete, learn from a recording, import and export | works |
 | Model download: command line and window | works |
 | Opus (WebM, Ogg voice messages), mono and stereo | works |
-| Opus with more than two channels, AMR, WMA | to do: there is no decoder for them here |
+| AMR, WMA, Opus with more than two channels | works if `ffmpeg` is installed |
 | Known speakers: naming, recognising, suggestions, joining split speakers; `tx speakers` | works |
-| Encrypted voiceprints (`speakers.encrypt_voiceprints`) | to do: with it on, nothing is stored, and encrypted ones are not read |
-| Learning a voice from the microphone | to do |
+| Encrypted voiceprints (`speakers.encrypt_voiceprints`) | works, and both apps read each other's, tried with the key in `TRANSCRIBE_VOICEPRINT_KEY`; the keyring only in the workflow |
+| Learning a voice from the microphone: window, `tx speakers enroll --record` | written, tried only without a microphone |
+| Changing sessions: `tx sessions list, speakers, rename, merge, assign, edit` | works |
+| Levels of all devices: `tx levels`, “Check devices…” | works, tried without real devices |
 | Live transcription, `tx live` and in the window: microphone, what the computer plays, both (calls, echoes left out), one application; speakers and known people at once; transcribing the recording again at the end | works on Linux, tried with a PulseAudio server without real devices |
 | – on Windows and macOS: microphone and what the computer plays | written, not tried at all |
-| – one application on macOS; levels of all devices at once (`tx levels`, “Check devices…”); live settings in the window (they are read from `config.toml`) | to do |
+| – one application on macOS | written, not tried at all |
 | A recording that was interrupted | all but the last 10 seconds are there; `tx refine` completes the session |
 | Debian package | works on Ubuntu 26.04; the workflow tries it on Debian 13 and Ubuntu 24.04, too |
 | ZIP files for Windows and macOS | written; the code compiles for both, but neither was built or started yet |
@@ -94,16 +96,16 @@ transcription after a recording still use all 30 seconds, as Whisper was trained
 
 The condition for taking its place. Compared command by command and dialog by dialog:
 
-| | missing here |
+| | |
 |---|---|
-| Commands | `tx levels`, `tx setup`, shell completion; `tx sessions speakers`, `rename`, `merge`, `assign`, `edit` (the window can do this); `tx speakers add` |
-| `tx transcribe`, `tx live` | `--diarize-threshold`, `--vocab`, `--vocab-file`; `--no-keep-audio`, `--fast` |
-| `tx refine` | all options but `--speakers` |
-| Voiceprints | encryption; learning from the microphone; notes, single voiceprints, import and export in the window |
-| Window | “Check devices…”; settings for live transcription and the model for the recording |
-| Sound | one application on macOS; AMR and WMA files, Opus with more than two channels |
+| Evidence | the benchmark suite has not run on this version; live recording was not tried with real devices, nor one application on macOS |
 | Graphics cards | the features exist but were never tried, and the packages are for the processor only |
-| Evidence | the benchmark suite has not run on this version; live recording has not been tried with real devices |
+| Keyring | on KDE the Python app may keep its key in KWallet, which is not read here: give it in `TRANSCRIBE_VOICEPRINT_KEY` |
+| Language | the command line speaks only English; the window German, too |
+| Other speech recognition | `--engine` and `tx plugins`: there is only whisper.cpp |
+
+Some options have other names than there, see `tx help`. Turning encryption on encrypts new
+voiceprints, not those stored before, as in the Python app.
 
 ## Packages
 
@@ -113,7 +115,8 @@ The condition for taking its place. Compared command by command and dialog by di
 
 The results are in `target/package`. `.github/workflows/rust.yml` runs them for every push to
 the branch `rust`, installs or unpacks the results on clean systems, opens the window and
-transcribes a spoken sentence there (`packaging/check.sh`). The packages can be downloaded
+transcribes a spoken sentence there (`packaging/check.sh`). It also stores encrypted
+voiceprints with the key in each system's keyring (`packaging/check-keyring.sh`). The packages can be downloaded
 from the workflow's page; nothing is released. The Debian package has the same name as the
 Python app's and takes its place when installed; its version, such as 0.2.0+72, counts commits.
 
@@ -122,7 +125,7 @@ as fast as a build for this one processor (18.0 to 18.2 s for the dialogue, both
 
 ## Next steps
 
-1. What is missing above, then the benchmark suite on both versions to decide about switching.
+1. The benchmark suite on both versions, and recording with real devices, to decide about switching.
 2. With the benchmark: encode less also for files. That would make the transcription after a
    recording much faster, which has many short pieces if people change the language.
 
@@ -146,6 +149,8 @@ records (a file, as if it were the microphone).
   notice a change.
 - whisper-rs's bundled bindings do not compile on Windows. `packaging/windows/zip.sh` takes the
   setting out of `.cargo/config.toml` for the build, and for that needs libclang.
+- Features of a crate that only another one asks for can be missing on another system: the
+  code then compiles on Linux alone (`alloc` of `cbc`). The workflow builds for all three.
 - cargo-deb only warns when it does not find out the dependencies; `deb.sh` fails then.
 - On Windows the Python app's folders are in `%LOCALAPPDATA%\transcribe\transcribe`, not where
   the crate `dirs` would put them (`app_folder` in `config.rs`).

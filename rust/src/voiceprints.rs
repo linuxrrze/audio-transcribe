@@ -11,6 +11,8 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
+use crate::config::Config;
+use crate::crypto::{self, Cipher};
 use crate::identity::{dot, unit, Kind};
 
 const SCHEMA: &str = "
@@ -40,8 +42,7 @@ CREATE INDEX IF NOT EXISTS voiceprint_person_model ON voiceprint(person_id, mode
 const EXPORT_FORMAT: &str = "transcribe-voiceprints/1";
 /// Voiceprints at least this similar to a stored one add nothing.
 const DUPLICATE: f32 = 0.97;
-
-pub const ENCRYPTED: &str = "Voiceprints are set to be encrypted (speakers.encrypt_voiceprints), which only the Python app can do so far";
+const NO_KEY: &str = "The stored voiceprints are encrypted, and their key is not in this computer's keyring";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Person {
@@ -58,6 +59,17 @@ pub struct Voiceprint {
     pub person: i64,
     pub vector: Vec<f32>,
     pub kind: Kind,
+}
+
+/// What is known about a stored voiceprint.
+#[derive(Clone, Debug)]
+pub struct Info {
+    pub id: i64,
+    pub model: String,
+    pub seconds: f64,
+    pub kind: Kind,
+    pub source: Option<String>,
+    pub created_at: String,
 }
 
 /// A voiceprint to be stored.
@@ -98,6 +110,8 @@ struct ExportedVoiceprint {
 
 pub struct Voiceprints {
     db: Connection,
+    /// Whether new ones are encrypted. Those that are can be read in any case.
+    encrypt: bool,
 }
 
 fn now() -> String {
@@ -109,8 +123,8 @@ fn person(row: &Row) -> rusqlite::Result<Person> {
 }
 
 fn vector(row: &Row) -> Result<Vec<f32>> {
-    ensure!(!row.get::<_, bool>("encrypted")?, "The stored voiceprints are encrypted, which only the Python app can read so far");
-    Ok(floats(&row.get::<_, Vec<u8>>("vector")?))
+    let stored: Vec<u8> = row.get("vector")?;
+    Ok(floats(&if row.get("encrypted")? { crypto::find()?.context(NO_KEY)?.decrypt(&stored)? } else { stored }))
 }
 
 fn floats(bytes: &[u8]) -> Vec<f32> {
@@ -122,6 +136,10 @@ fn bytes(vector: &[f32]) -> Vec<u8> {
 }
 
 impl Voiceprints {
+    pub fn of(config: &Config) -> Result<Self> {
+        Ok(Self { encrypt: config.speakers.encrypt_voiceprints, ..Self::open(&config.voiceprints()?)? })
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
@@ -136,7 +154,22 @@ impl Voiceprints {
         if !db.column_exists(None, "voiceprint", "encrypted")? {
             db.execute("ALTER TABLE voiceprint ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", [])?;
         }
-        Ok(Self { db })
+        Ok(Self { db, encrypt: false })
+    }
+
+    /// What new voices are to be encrypted with, if they are. Makes a key if there is none,
+    /// but never a second one: then nobody could read the older voiceprints.
+    pub fn cipher(&self) -> Result<Option<Cipher>> {
+        if !self.encrypt {
+            return Ok(None);
+        }
+        let old: Option<Vec<u8>> = self.db.query_row("SELECT vector FROM voiceprint WHERE encrypted LIMIT 1", [], |r| r.get(0)).optional()?;
+        Ok(Some(match (crypto::find()?, old) {
+            (Some(cipher), Some(old)) => cipher.decrypt(&old).map(|_| cipher)?,
+            (Some(cipher), None) => cipher,
+            (None, Some(_)) => bail!(NO_KEY),
+            (None, None) => crypto::create()?,
+        }))
     }
 
     #[cfg(test)]
@@ -200,6 +233,27 @@ impl Voiceprints {
         Ok(self.db.query_row("SELECT COUNT(*) FROM voiceprint WHERE person_id = ?", [id], |r| r.get(0))?)
     }
 
+    /// A person's voiceprints, as far as they can be told apart without listening to them.
+    pub fn list(&self, id: i64) -> Result<Vec<Info>> {
+        let mut query = self.db.prepare("SELECT * FROM voiceprint WHERE person_id = ? ORDER BY created_at, id")?;
+        let info = |r: &Row| {
+            Ok(Info { id: r.get("id")?, model: r.get("model_id")?, seconds: r.get("duration_s")?, kind: Kind::from_name(&r.get::<_, String>("channel_type")?), source: r.get("source_session")?, created_at: r.get("created_at")? })
+        };
+        let found = query.query_map([id], info)?.collect::<Result<_, _>>()?;
+        Ok(found)
+    }
+
+    /// Deletes one voiceprint.
+    pub fn forget(&self, voiceprint: i64) -> Result<()> {
+        self.db.execute("DELETE FROM voiceprint WHERE id = ?", [voiceprint])?;
+        Ok(())
+    }
+
+    pub fn set_notes(&self, id: i64, notes: &str) -> Result<()> {
+        self.db.execute("UPDATE person SET notes = ? WHERE id = ?", params![notes.trim(), id])?;
+        Ok(())
+    }
+
     /// The voiceprints of a model, of one person or of all.
     pub fn of_model(&self, model: &str, person: Option<i64>) -> Result<Vec<Voiceprint>> {
         let mut query = self.db.prepare("SELECT * FROM voiceprint WHERE model_id = ?1 AND (?2 IS NULL OR person_id = ?2) ORDER BY id")?;
@@ -214,6 +268,7 @@ impl Voiceprints {
     /// Stores samples of a voice that are not there yet; returns how many. Beyond `most`, the
     /// ones most similar to the others go, so that what stays is varied.
     pub fn learn(&self, person: i64, model: &str, samples: &[Sample], source: Option<&str>, most: usize) -> Result<usize> {
+        let cipher = self.cipher()?;
         let change = self.db.unchecked_transaction()?;
         let mut kept: Vec<Vec<f32>> = self.of_model(model, Some(person))?.iter().map(|v| unit(&v.vector)).collect();
         let mut added = 0;
@@ -222,9 +277,11 @@ impl Voiceprints {
             if kept.iter().any(|k| dot(k, &u) >= DUPLICATE) {
                 continue;
             }
+            let plain = bytes(&sample.vector);
+            let stored = cipher.as_ref().map_or(Ok(plain.clone()), |c| c.encrypt(&plain))?;
             change.execute(
-                "INSERT INTO voiceprint (person_id, model_id, dim, vector, duration_s, channel_type, source_session, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                params![person, model, sample.vector.len() as i64, bytes(&sample.vector), sample.seconds, sample.kind.name(), source, now()],
+                "INSERT INTO voiceprint (person_id, model_id, dim, vector, duration_s, channel_type, source_session, created_at, encrypted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![person, model, sample.vector.len() as i64, stored, sample.seconds, sample.kind.name(), source, now(), cipher.is_some()],
             )?;
             kept.push(u);
             added += 1;
@@ -284,7 +341,7 @@ impl Voiceprints {
                 Some(p) => p.id,
                 None => {
                     let id = self.add_person(&entry.name, false)?;
-                    self.db.execute("UPDATE person SET notes = ? WHERE id = ?", params![entry.notes, id])?;
+                    self.set_notes(id, &entry.notes)?;
                     id
                 }
             };
@@ -332,6 +389,13 @@ pub mod tests {
         }
         db.delete(a).unwrap();
         assert_eq!(db.of_model("m", None).unwrap().len(), 1);
+        db.learn(b, "m", &[sample(&[0.0, 1.0])], Some("talk"), 30).unwrap();
+        db.set_notes(b, " from work ").unwrap();
+        assert_eq!(db.persons().unwrap()[0].notes, "from work");
+        let all = db.list(b).unwrap();
+        assert_eq!((all.len(), all[1].source.as_deref(), all[1].seconds), (2, Some("talk"), 5.0));
+        db.forget(all[1].id).unwrap();
+        assert_eq!(db.list(b).unwrap().len(), 1);
         db.set_consent(b, false).unwrap();
         assert!(db.of_model("m", None).unwrap().is_empty());
         assert_eq!(db.persons().unwrap()[0].consent_at, None);
@@ -371,12 +435,20 @@ pub mod tests {
     }
 
     #[test]
-    fn encrypted_voiceprints_are_not_misread() {
-        let db = Voiceprints::in_memory();
+    fn voiceprints_are_encrypted() {
+        let db = Voiceprints { encrypt: true, ..Voiceprints::in_memory() };
         let a = db.add_person("Anna", true).unwrap();
         db.learn(a, "m", &[sample(&[1.0, 0.0])], None, 30).unwrap();
-        db.db.execute("UPDATE voiceprint SET encrypted = 1", []).unwrap();
-        assert!(db.of_model("m", None).unwrap_err().to_string().contains("encrypted"));
+        let stored = |db: &Voiceprints| db.db.query_row("SELECT vector, encrypted FROM voiceprint", [], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?))).unwrap();
+        assert!(stored(&db).1 && stored(&db).0.starts_with(b"gAAAA"));
+        // read also when new ones are not to be encrypted any more
+        let db = Voiceprints { encrypt: false, ..db };
+        assert_eq!(db.of_model("m", None).unwrap()[0].vector, [1.0, 0.0]);
+        // of another key
+        db.db.execute("UPDATE voiceprint SET vector = ?", [b"gAAAAA".to_vec()]).unwrap();
+        assert!(db.of_model("m", None).unwrap_err().to_string().contains("decrypted"));
+        let db = Voiceprints { encrypt: true, ..db };
+        assert!(db.learn(a, "m", &[sample(&[0.0, 1.0])], None, 30).is_err());
         db.delete(a).unwrap(); // which is always possible
     }
 }

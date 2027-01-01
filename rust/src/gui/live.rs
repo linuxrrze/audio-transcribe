@@ -53,8 +53,13 @@ fn empty() -> Transcript {
     Transcript::new(Vec::new(), Vec::new(), Default::default())
 }
 
+/// A device's id by its place in the list, where the usual one is first.
+fn at(ids: &RefCell<Vec<String>>, place: i32) -> Option<String> {
+    ids.borrow().get(usize::try_from(place - 1).ok()?).cloned()
+}
+
 /// A level from -60 to 0 dB as 0 to 1.
-fn share(level: f32) -> f32 {
+pub(super) fn share(level: f32) -> f32 {
     (level + 60.0) / 60.0
 }
 
@@ -76,7 +81,7 @@ impl App {
         self.stop_watching();
     }
 
-    fn stop_watching(&self) {
+    pub(super) fn stop_watching(&self) {
         self.live.timer.stop();
         self.live.opening.set(self.live.opening.get() + 1);
         *self.live.meter.borrow_mut() = None;
@@ -84,12 +89,33 @@ impl App {
         self.window.set_level_problems(model(["".into(), "".into()]));
     }
 
+    pub(super) fn chosen_microphone(&self) -> Source {
+        Source::Microphone(at(&self.live.microphones, self.window.get_microphone()))
+    }
+
+    /// Chooses a device that is in the lists.
+    pub(super) fn choose_device(&self, device: &Device) {
+        let w = &self.window;
+        let place = |ids: &RefCell<Vec<String>>| ids.borrow().iter().position(|id| *id == device.id).map_or(0, |i| i as i32 + 1);
+        let (mine, other) = if device.kind == Kind::Microphone {
+            w.set_microphone(place(&self.live.microphones));
+            (0, 1)
+        } else {
+            w.set_output(place(&self.live.outputs));
+            (1, 0)
+        };
+        if w.get_live_source() == other {
+            w.set_live_source(2);
+        } else if w.get_live_source() != 2 {
+            w.set_live_source(mine);
+        }
+    }
+
     /// The chosen source, or sources, and what they are.
     fn sources(&self) -> Vec<(usize, Source)> {
         let w = &self.window;
-        let device = |list: &RefCell<Vec<String>>, index: i32| list.borrow().get(usize::try_from(index - 1).ok()?).cloned();
-        let microphone = (0, Source::Microphone(device(&self.live.microphones, w.get_microphone())));
-        let output = (1, Source::output(device(&self.live.outputs, w.get_output())));
+        let microphone = (0, self.chosen_microphone());
+        let output = (1, Source::output(at(&self.live.outputs, w.get_output())));
         match w.get_live_source() {
             0 => vec![microphone],
             1 => vec![output],
@@ -127,19 +153,15 @@ impl App {
 
     fn show_levels(&self) {
         if let Some((meter, which)) = &mut *self.live.meter.borrow_mut() {
-            for (i, level) in which.iter().zip(meter.levels()) {
-                let (level, problem) = match level {
-                    Ok(level) => (share(*level), String::new()),
-                    Err(problem) => (0.0, problem.clone()),
-                };
-                self.window.get_levels().set_row_data(*i, level);
-                self.window.get_level_problems().set_row_data(*i, problem.into());
+            for (i, reading) in which.iter().zip(meter.read()) {
+                self.window.get_levels().set_row_data(*i, share(reading.level));
+                self.window.get_level_problems().set_row_data(*i, reading.problem.clone().unwrap_or_default().into());
             }
         }
     }
 
     /// Fills the lists; what was chosen stays chosen if it is still there.
-    fn offer_devices(&self, found: &[Device]) {
+    pub(super) fn offer_devices(&self, found: &[Device]) {
         let w = &self.window;
         let names = w.global::<Names>();
         let offer = |kinds: &[Kind], ids: &RefCell<Vec<String>>, usual: slint::SharedString, chosen: i32| {
@@ -281,7 +303,7 @@ impl App {
                 let config = self.config.borrow().clone();
                 std::thread::spawn(move || {
                     let learn_all = || {
-                        let db = Voiceprints::open(&config.voiceprints()?)?;
+                        let db = Voiceprints::of(&config)?;
                         let one = |n: &Named| identity::name_speaker(&dir, &n.speaker, &n.name, n.consent, &config, Some(&db)).with_context(|| format!("The voice of {} was not learnt", n.name));
                         Ok(learn.iter().filter_map(|n| one(n).err()).map(|e| format!("{e:#}")).collect::<Vec<_>>())
                     };
@@ -313,7 +335,7 @@ impl App {
 
     /// For trying the window without devices.
     pub fn record_file(&self, file: &Path) {
-        self.record(vec![(0, Source::File(file.into()))], None);
+        self.record(vec![(0, Source::File { path: file.into(), fast: false })], None);
     }
 }
 

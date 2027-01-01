@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::bandwidth::{high_band_ratio, median, CUTOFF};
 use crate::config::{Config, Speakers};
+use crate::crypto;
 use crate::diarize::Embedder;
 use crate::model::{Speaker, Transcript, Word};
-use crate::voiceprints::{Sample, Voiceprints, ENCRYPTED};
-use crate::{add, audio, first_max, npz, slice, store, SAMPLE_RATE};
+use crate::voiceprints::{Sample, Voiceprints};
+use crate::{add, first_max, npz, slice, store, SAMPLE_RATE};
 
 const EXEMPLARS: &str = "exemplars.npz";
 const EXEMPLARS_ENCRYPTED: &str = "exemplars.npz.enc";
@@ -221,23 +222,38 @@ impl Exemplars {
         Ok(())
     }
 
-    pub fn save(&self, session: &Path) -> Result<()> {
+    /// Whether those stored with a session are encrypted.
+    pub fn encrypted(session: &Path) -> bool {
+        session.join(EXEMPLARS_ENCRYPTED).exists()
+    }
+
+    /// Stores them with a session, instead of those there. To encrypt them there must be a key.
+    pub fn save(&self, session: &Path, encrypt: bool) -> Result<()> {
         let item = |e: &Exemplar| MetaItem { speaker_id: e.speaker.clone(), duration: e.seconds, segment_id: e.segment.clone(), channel_type: e.kind };
         let meta = Meta { model_id: self.model.clone(), items: self.items.iter().map(item).collect() };
         let vectors: Vec<&[f32]> = self.items.iter().map(|e| e.vector.as_slice()).collect();
-        std::fs::write(session.join(EXEMPLARS), npz::write(&vectors, &serde_json::to_string(&meta)?)?)?;
+        let mut data = npz::write(&vectors, &serde_json::to_string(&meta)?)?;
+        if encrypt {
+            data = crypto::find()?.context("There is no key to encrypt the voices with")?.encrypt(&data)?;
+        }
+        Self::forget(session)?;
+        std::fs::write(session.join(if encrypt { EXEMPLARS_ENCRYPTED } else { EXEMPLARS }), data)?;
         Ok(())
     }
 
     /// Those stored with a session; `None` if there are none.
     pub fn load(session: &Path) -> Result<Option<Self>> {
-        ensure!(!session.join(EXEMPLARS_ENCRYPTED).exists(), "The voices of this session are encrypted, which only the Python app can read so far");
-        let path = session.join(EXEMPLARS);
+        let encrypted = Self::encrypted(session);
+        let path = session.join(if encrypted { EXEMPLARS_ENCRYPTED } else { EXEMPLARS });
         if !path.exists() {
             return Ok(None);
         }
         let read = || -> Result<Self> {
-            let (vectors, meta) = npz::read(&std::fs::read(&path)?)?;
+            let mut data = std::fs::read(&path)?;
+            if encrypted {
+                data = crypto::find()?.context("The voices of this session are encrypted, and their key is not in this computer's keyring")?.decrypt(&data)?;
+            }
+            let (vectors, meta) = npz::read(&data)?;
             let meta: Meta = serde_json::from_str(&meta)?;
             ensure!(vectors.len() == meta.items.len(), "damaged");
             let item = |(vector, m): (Vec<f32>, MetaItem)| Exemplar { speaker: m.speaker_id, vector, seconds: m.duration, segment: m.segment_id, kind: m.channel_type };
@@ -454,7 +470,7 @@ impl Recogniser {
         if !config.speakers.identify_known {
             return Ok(None);
         }
-        let matcher = Matcher::new(&Voiceprints::open(&config.voiceprints()?)?, &config.speakers.embedding_model, &config.speakers)?;
+        let matcher = Matcher::new(&Voiceprints::of(config)?, &config.speakers.embedding_model, &config.speakers)?;
         Ok((!matcher.people.is_empty()).then_some(Self(matcher)))
     }
 
@@ -464,6 +480,14 @@ impl Recogniser {
 }
 
 // --- Learning voices ---------------------------------------------------------------------
+
+/// Whether the voice of somebody could be stored, without changing anything.
+pub fn may_learn(db: &Voiceprints, name: &str, consent: bool, settings: &Speakers) -> Result<()> {
+    may_store(settings)?;
+    ensure!(!name.trim().is_empty(), "The name is empty");
+    ensure!(consent || db.find(name.trim())?.is_some_and(|p| p.consent_at.is_some()), "Storing the voice of {name} needs their consent");
+    Ok(())
+}
 
 /// Stores samples of a voice under a name. New people must have agreed.
 fn enroll(db: &Voiceprints, name: &str, model: &str, samples: &[Sample], consent: bool, settings: &Speakers, source: &str) -> Result<(i64, usize)> {
@@ -482,18 +506,18 @@ fn enroll(db: &Voiceprints, name: &str, model: &str, samples: &[Sample], consent
 
 pub fn may_store(settings: &Speakers) -> Result<()> {
     ensure!(settings.store_voiceprints, "Storing voiceprints is turned off in the settings (speakers.store_voiceprints)");
-    ensure!(!settings.encrypt_voiceprints, ENCRYPTED);
     Ok(())
 }
 
-/// Learns a voice from a recording of this person alone; returns how many voiceprints are new.
-pub fn enroll_file(db: &Voiceprints, name: &str, file: &Path, consent: bool, config: &Config) -> Result<usize> {
-    may_store(&config.speakers)?;
-    let samples = audio::load(file)?;
+/// Learns a voice from a recording of this person alone, which `source` describes; returns how
+/// many voiceprints are new.
+pub fn enroll_recording(db: &Voiceprints, name: &str, samples: &[f32], source: &str, consent: bool, config: &Config) -> Result<usize> {
+    let name = name.trim();
+    may_learn(db, name, consent, &config.speakers)?;
     let speech: Vec<f32> = crate::vad::Vad::new(&crate::models::vad()?, 0.5, 0.25)?
-        .regions(&samples, 0.5, 0.2)?
+        .regions(samples, 0.5, 0.2)?
         .iter()
-        .flat_map(|r| slice(&samples, r.0, r.1))
+        .flat_map(|r| slice(samples, r.0, r.1))
         .copied()
         .collect();
     let least = (MIN_PIECE * SAMPLE_RATE as f64) as usize;
@@ -501,8 +525,7 @@ pub fn enroll_file(db: &Voiceprints, name: &str, file: &Path, consent: bool, con
     ensure!(!pieces.is_empty(), "Not enough speech: it takes at least 3 seconds");
     let (embedder, kind) = (Embedder::new(&config.speakers)?, Kind::of(&pieces));
     let learn = pieces.iter().map(|c| Ok(Sample { vector: embedder.embed(c)?, seconds: c.len() as f64 / SAMPLE_RATE as f64, kind })).collect::<Result<Vec<_>>>()?;
-    let source = file.to_string_lossy();
-    Ok(enroll(db, name, &config.speakers.embedding_model, &learn, consent, &config.speakers, &source)?.1)
+    Ok(enroll(db, name, &config.speakers.embedding_model, &learn, consent, &config.speakers, source)?.1)
 }
 
 /// Names a speaker of a session. With `db`, also learns their voice; then nothing changes if
@@ -519,7 +542,7 @@ pub fn name_speaker(session: &Path, speaker: &str, name: &str, consent: bool, co
         let mut exemplars = Exemplars::load(session)?.unwrap_or_default();
         if exemplars.of(speaker).is_empty() {
             exemplars = from_recording(session, &transcript, config)?;
-            exemplars.save(session)?;
+            exemplars.save(session, db.cipher()?.is_some())?;
         }
         let own = exemplars.of(speaker);
         ensure!(!own.is_empty(), "{speaker} has no 3 seconds of speech without others talking");
@@ -563,7 +586,7 @@ pub fn identify_session(session: &Path, config: &Config, db: &Voiceprints) -> Re
     if transcript.speakers.len() != before {
         store::keep_version(&path)?;
         if may_store(&config.speakers).is_ok() {
-            exemplars.save(session)?;
+            exemplars.save(session, db.cipher()?.is_some())?;
         }
     }
     transcript.save(&path)?;
@@ -726,8 +749,12 @@ mod tests {
         assert_eq!(Exemplars::load(dir.path()).unwrap(), None);
         let mut all = exemplars(&[("S1", ANNA), ("S2", &[0.5, 0.25, 0.0])]);
         all.items[1].kind = Kind::Narrowband;
-        all.save(dir.path()).unwrap();
-        assert_eq!(Exemplars::load(dir.path()).unwrap().unwrap(), all);
+        for encrypt in [false, true] {
+            all.save(dir.path(), encrypt).unwrap();
+            assert_eq!(Exemplars::load(dir.path()).unwrap().unwrap(), all);
+            // one of them, never both
+            assert_eq!((dir.path().join(EXEMPLARS).exists(), dir.path().join(EXEMPLARS_ENCRYPTED).exists()), (!encrypt, encrypt));
+        }
         std::fs::write(dir.path().join(EXEMPLARS_ENCRYPTED), "x").unwrap();
         assert!(Exemplars::load(dir.path()).is_err());
     }
@@ -737,13 +764,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(store::TRANSCRIPT);
         transcript(vec![segment("S1", 0.0, 4.0)]).save(&path).unwrap();
-        exemplars(&[("S1", ANNA)]).save(dir.path()).unwrap();
+        exemplars(&[("S1", ANNA)]).save(dir.path(), false).unwrap();
         let (db, mut config) = (Voiceprints::in_memory(), Config::default());
         let name = |consent, config: &Config, db: Option<&Voiceprints>| name_speaker(dir.path(), "S1", " Anna ", consent, config, db);
         assert!(name(false, &config, Some(&db)).unwrap_err().to_string().contains("consent"));
-        config.speakers.encrypt_voiceprints = true;
-        assert!(name(true, &config, Some(&db)).is_err()); // never stored unencrypted then
-        config.speakers.encrypt_voiceprints = false;
         config.speakers.store_voiceprints = false;
         assert!(name(true, &config, Some(&db)).is_err());
         assert!(db.persons().unwrap().is_empty() && !Transcript::load(&path).unwrap().speakers[0].confirmed);

@@ -15,7 +15,7 @@ fn main() {
     config.asr.device = "cpu".into();
     config.asr.model = args.get(1).cloned().unwrap_or(config.asr.model);
     config.live.refine = false;
-    let plan = Plan { sources: vec![("file".into(), Source::File(args[0].clone().into()))], mix: false, title: "latency".into(), speakers: None, diarize: true };
+    let plan = Plan { sources: vec![("file".into(), Source::File { path: args[0].clone().into(), fast: false })], mix: false, title: "latency".into(), speakers: None, diarize: true };
     let (control, inbox) = Control::new();
     let (start, mut delays, mut partial) = (Instant::now(), Vec::new(), 0);
     run(&plan, &config, &control, inbox, |event| match event {

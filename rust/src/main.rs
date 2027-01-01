@@ -1,15 +1,18 @@
 mod live_cli;
+mod sessions_cli;
+mod setup_cli;
 mod speakers_cli;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use transcribe::config::Config;
 use transcribe::model::Transcript;
 use transcribe::pipeline::Stage;
 use transcribe::export::Format;
+use transcribe::vocabulary::Vocabulary;
 use transcribe::{identity, models, store};
 
 /// Local transcription with speaker identification.
@@ -25,18 +28,8 @@ enum Command {
     /// Transcribe an audio or video file
     Transcribe {
         file: PathBuf,
-        /// Whisper model, such as small or large-v3-turbo
-        #[arg(short, long)]
-        model: Option<String>,
-        /// Languages that may occur, separated by commas
-        #[arg(short, long, value_delimiter = ',')]
-        lang: Option<Vec<String>>,
-        /// Number of speakers, if known
-        #[arg(short, long, value_parser = clap::value_parser!(u8).range(1..))]
-        speakers: Option<u8>,
-        /// auto, cpu or gpu
-        #[arg(long)]
-        device: Option<String>,
+        #[command(flatten)]
+        choices: Choices,
         /// Do not tell speakers apart
         #[arg(long)]
         no_diarize: bool,
@@ -47,20 +40,29 @@ enum Command {
         out: Option<PathBuf>,
         /// Do not store a session
         #[arg(long)]
-        no_save_session: bool,
+        no_session: bool,
+        /// Store the audio with the session, which tx refine needs, whatever the settings say
+        #[arg(long, overrides_with = "no_keep_audio")]
+        keep_audio: bool,
+        /// Do not store the audio with the session
+        #[arg(long)]
+        no_keep_audio: bool,
     },
     /// Transcribe what is said now, until Ctrl+C; then transcribe the recording once more
     Live(live_cli::LiveArgs),
     /// The microphones, outputs and applications that `tx live` can record
     Devices,
+    /// How loud all devices are, to find the right ones: speak, and play something
+    Levels(live_cli::LevelsArgs),
     /// Transcribe a session's recording again, with the settings of today
     Refine {
-        /// Session folder
-        session: PathBuf,
-        /// Number of speakers, if known
-        #[arg(short, long, value_parser = clap::value_parser!(u8).range(1..))]
-        speakers: Option<u8>,
+        /// Session folder, a part of its name, or latest
+        session: String,
+        #[command(flatten)]
+        choices: Choices,
     },
+    /// Choose models for this computer, languages, and whether to store voiceprints
+    Setup(setup_cli::SetupArgs),
     /// The models for speech recognition and speakers
     Models {
         #[command(subcommand)]
@@ -74,17 +76,22 @@ enum Command {
         #[command(subcommand)]
         command: speakers_cli::SpeakersCommand,
     },
-    /// List the sessions
-    Sessions,
+    /// The sessions, and corrections of their transcripts
+    Sessions {
+        #[command(subcommand)]
+        command: sessions_cli::SessionsCommand,
+    },
     /// Print a session's transcript
     Export {
-        /// Session folder or transcript.json
-        session: PathBuf,
+        /// Session folder, a part of its name, latest, or transcript.json
+        session: String,
         #[arg(short, long, value_enum, default_value = "txt")]
         format: Format,
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
+    /// Write what makes a shell complete commands: tx completion bash > ~/.local/share/bash-completion/completions/tx
+    Completion { shell: clap_complete::Shell },
     /// Open the desktop app
     #[cfg(feature = "gui")]
     Gui {
@@ -92,6 +99,51 @@ enum Command {
         #[arg(long, hide = true)]
         smoke_test: bool,
     },
+}
+
+/// What replaces settings for once.
+#[derive(clap::Args)]
+pub struct Choices {
+    /// Whisper model, such as small or large-v3-turbo
+    #[arg(short, long)]
+    model: Option<String>,
+    /// Languages that may occur, separated by commas
+    #[arg(short, long, value_delimiter = ',')]
+    lang: Option<Vec<String>>,
+    /// Number of speakers, if known
+    #[arg(short = 'n', long, value_parser = clap::value_parser!(u8).range(1..))]
+    speakers: Option<u8>,
+    /// How different voices must be: less finds more speakers
+    #[arg(long)]
+    diarize_threshold: Option<f32>,
+    /// auto, cpu or gpu
+    #[arg(long)]
+    device: Option<String>,
+    /// Names and other words that occur, separated by commas, besides those of the settings
+    #[arg(long)]
+    vocab: Option<String>,
+    /// A file with such words, one per line; "wrong -> right" corrects a word
+    #[arg(long)]
+    vocab_file: Option<PathBuf>,
+}
+
+impl Choices {
+    /// The settings with these instead, and the number of speakers.
+    fn config(self) -> Result<(Config, Option<usize>)> {
+        let mut config = Config::load()?;
+        config.asr.model = self.model.unwrap_or(config.asr.model);
+        config.asr.languages = self.lang.unwrap_or(config.asr.languages);
+        config.asr.device = self.device.unwrap_or(config.asr.device);
+        config.speakers.diarize_threshold = self.diarize_threshold.unwrap_or(config.speakers.diarize_threshold);
+        let file = self.vocab_file.map(|f| std::fs::read_to_string(&f).with_context(|| format!("{}", f.display()))).transpose()?;
+        for text in self.vocab.into_iter().chain(file) {
+            let more = Vocabulary::parse(&text);
+            let new = more.terms.into_iter().filter(|t| !config.asr.vocabulary.contains(t)).collect::<Vec<_>>();
+            config.asr.vocabulary.extend(new);
+            config.asr.corrections.extend(more.corrections);
+        }
+        Ok((config, self.speakers.map(usize::from)))
+    }
 }
 
 #[derive(Subcommand)]
@@ -113,28 +165,29 @@ fn main() -> Result<()> {
         return transcribe::gui::run(std::env::args().any(|arg| arg == "--smoke-test"));
     }
     match Cli::parse().command {
-        Command::Transcribe { file, model, lang, speakers, device, no_diarize, format, out, no_save_session } => {
-            let mut config = Config::load()?;
-            config.asr.model = model.unwrap_or(config.asr.model);
-            config.asr.languages = lang.unwrap_or(config.asr.languages);
-            config.asr.device = device.unwrap_or(config.asr.device);
+        Command::Transcribe { file, choices, no_diarize, format, out, no_session, keep_audio, no_keep_audio } => {
+            let (config, speakers) = choices.config()?;
             download(&models::missing(&config, !no_diarize)?)?;
-            let done = store::transcribe(&file, &config, !no_diarize, speakers.map(usize::from), &mut show)?;
+            let done = store::transcribe(&file, &config, !no_diarize, speakers, &mut show)?;
             identity::summary(&done.matches).iter().chain(&done.warning).for_each(|line| eprintln!("{line}"));
-            if !no_save_session {
-                let dir = store::save(&file, &done, &config, config.keep_file_audio)?;
+            if !no_session {
+                let keep_audio = keep_audio || (config.keep_file_audio && !no_keep_audio);
+                let dir = store::save(&file, &done, &config, keep_audio)?;
                 eprintln!("Session: {}", dir.display());
             }
             emit(&done.transcript, format, out.as_deref())
         }
         Command::Live(args) => live_cli::run(args),
         Command::Devices => live_cli::devices(),
-        Command::Refine { session, speakers } => {
-            let config = Config::load()?;
+        Command::Levels(args) => live_cli::levels(args),
+        Command::Refine { session, choices } => {
+            let (config, speakers) = choices.config()?;
+            let session = sessions_cli::find(&session)?;
             download(&models::missing(&config, true)?)?;
-            store::refine(&session, &config, speakers.map(usize::from), &mut show)?.iter().for_each(|warning| eprintln!("{warning}"));
+            store::refine(&session, &config, speakers, &mut show)?.iter().for_each(|warning| eprintln!("{warning}"));
             Ok(())
         }
+        Command::Setup(args) => setup_cli::run(args),
         Command::Models { command: ModelsCommand::List } => list_models(),
         Command::Models { command: ModelsCommand::Download { names } } => {
             let names = if names.is_empty() { models::missing(&Config::load()?, true)? } else { names };
@@ -144,13 +197,12 @@ fn main() -> Result<()> {
             download(&names)
         }
         Command::Speakers { command, db } => speakers_cli::run(command, db),
-        Command::Sessions => {
-            for dir in store::list(&Config::load()?.sessions_dir()?) {
-                println!("{}", dir.display());
-            }
+        Command::Sessions { command } => sessions_cli::run(command),
+        Command::Export { session, format, out } => emit(&Transcript::load(&store::transcript_path(&sessions_cli::find(&session)?))?, format, out.as_deref()),
+        Command::Completion { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "tx", &mut std::io::stdout());
             Ok(())
         }
-        Command::Export { session, format, out } => emit(&Transcript::load(&store::transcript_path(&session))?, format, out.as_deref()),
         #[cfg(feature = "gui")]
         Command::Gui { smoke_test } => transcribe::gui::run(smoke_test),
     }

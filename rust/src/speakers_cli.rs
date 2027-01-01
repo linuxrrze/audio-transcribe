@@ -6,17 +6,27 @@ use std::path::PathBuf;
 use anyhow::{bail, ensure, Context, Result};
 use clap::Subcommand;
 use transcribe::config::Config;
-use transcribe::identity;
+use transcribe::live::capture::{record_for, Source};
 use transcribe::voiceprints::{Person, Voiceprints};
+use transcribe::{audio, identity, models};
+
+use crate::sessions_cli::find;
 
 #[derive(Subcommand)]
 pub enum SpeakersCommand {
     /// List the known people
     List,
+    /// Add a person; their voice can be learnt later
+    Add {
+        name: String,
+        /// The person agreed to storing their voiceprint (GDPR Art. 9)
+        #[arg(long)]
+        consent: bool,
+    },
     /// Name a speaker of a session and learn the voice
     Name {
-        /// Session folder
-        session: PathBuf,
+        /// Session folder, a part of its name, or latest
+        session: String,
         /// The speaker in the session, such as S2
         speaker: String,
         name: String,
@@ -27,18 +37,25 @@ pub enum SpeakersCommand {
         #[arg(long)]
         no_enroll: bool,
     },
-    /// Learn a voice from a recording of one person alone
+    /// Learn a voice from a recording of one person alone, or from the microphone
     Enroll {
         name: String,
-        file: PathBuf,
+        #[arg(long, required_unless_present = "record", conflicts_with = "record")]
+        file: Option<PathBuf>,
+        /// Record this many seconds from the microphone
+        #[arg(long, value_parser = clap::value_parser!(u16).range(5..=600))]
+        record: Option<u16>,
+        /// Microphone (see `tx devices`)
+        #[arg(short, long, requires = "record")]
+        input: Option<String>,
         /// The person agreed to storing their voiceprint (GDPR Art. 9)
         #[arg(long)]
         consent: bool,
     },
     /// Compare a session's speakers with the known people again
     Identify {
-        /// Session folder
-        session: PathBuf,
+        /// Session folder, a part of its name, or latest
+        session: String,
     },
     /// Record a person's consent to storing their voiceprint, or its withdrawal
     Consent {
@@ -69,9 +86,25 @@ pub enum SpeakersCommand {
     Import { file: PathBuf },
 }
 
+fn from_microphone(seconds: f64, device: Option<String>) -> Result<Vec<f32>> {
+    eprintln!("Recording for {seconds:.0} seconds: please speak as usual.");
+    let terminal = std::io::stderr().is_terminal();
+    let samples = record_for(&Source::Microphone(device), seconds, |share, level| {
+        if terminal {
+            eprint!("\r\x1b[K{} {:.0} s left", crate::live_cli::small_meter(level), seconds * (1.0 - share));
+            std::io::stderr().flush()?;
+        }
+        Ok(())
+    });
+    if terminal {
+        eprintln!();
+    }
+    samples
+}
+
 pub fn run(command: SpeakersCommand, db: Option<PathBuf>) -> Result<()> {
     let config = Config { voiceprints: db, ..Config::load()? };
-    let db = Voiceprints::open(&config.voiceprints()?)?;
+    let db = Voiceprints::of(&config)?;
     let person = |name: &str| -> Result<Person> { db.find(name)?.with_context(|| format!("Unknown person: {name}")) };
     match command {
         SpeakersCommand::List => {
@@ -81,15 +114,26 @@ pub fn run(command: SpeakersCommand, db: Option<PathBuf>) -> Result<()> {
             }
         }
         SpeakersCommand::Name { session, speaker, name, consent, no_enroll } => {
-            let added = identity::name_speaker(&session, &speaker, &name, consent, &config, (!no_enroll).then_some(&db))?;
+            let added = identity::name_speaker(&find(&session)?, &speaker, &name, consent, &config, (!no_enroll).then_some(&db))?;
             println!("{speaker} is now {name}; {added} new voiceprints");
         }
-        SpeakersCommand::Enroll { name, file, consent } => {
-            let added = identity::enroll_file(&db, &name, &file, consent, &config)?;
+        SpeakersCommand::Add { name, consent } => {
+            db.add_person(&name, consent)?;
+            println!("{} added", name.trim());
+        }
+        SpeakersCommand::Enroll { name, file, record, input, consent } => {
+            // Nobody is to speak for nothing
+            identity::may_learn(&db, &name, consent, &config.speakers)?;
+            crate::download(&models::missing(&config, true)?)?;
+            let (samples, source) = match (file, record) {
+                (Some(file), _) => (audio::load(&file)?, file.to_string_lossy().into_owned()),
+                (None, seconds) => (from_microphone(seconds.unwrap_or(20).into(), input)?, "mic".into()),
+            };
+            let added = identity::enroll_recording(&db, &name, &samples, &source, consent, &config)?;
             println!("{name}: {added} new voiceprints");
         }
         SpeakersCommand::Identify { session } => {
-            for s in identity::identify_session(&session, &config, &db)?.speakers {
+            for s in identity::identify_session(&find(&session)?, &config, &db)?.speakers {
                 let suggestion = s.suggestion.map(|name| format!("  perhaps {name}")).unwrap_or_default();
                 let score = s.score.map(|score| format!("  score {score:.2}")).unwrap_or_default();
                 println!("{:4} {}{suggestion}{score}", s.id, s.label);

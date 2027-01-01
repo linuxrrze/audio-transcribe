@@ -13,8 +13,9 @@ use transcribe::align::words_to_segments;
 use transcribe::config::Config;
 use transcribe::export::Format;
 use transcribe::gui::{App, Dialog, Settings};
+use transcribe::identity::Kind;
 use transcribe::model::{Speaker, Transcript, Word};
-use transcribe::voiceprints::Voiceprints;
+use transcribe::voiceprints::{Sample, Voiceprints};
 
 fn session(root: &Path) {
     let dir = root.join("2027-01-01_100000_talk");
@@ -167,29 +168,86 @@ impl Tour {
         w.invoke_rename_person(id("Ann"), "Zoe".into());
         self.fine();
         assert_eq!(w.get_person(), 2); // still the same person
+        w.invoke_open_person();
+        assert_eq!(w.get_voiceprints().row_count(), 2);
+        self.shot("voiceprints").await;
+        w.invoke_forget_voiceprint(w.get_voiceprints().row_data(0).unwrap().id);
+        assert_eq!((w.get_voiceprints().row_count(), w.get_people().row_data(2).unwrap().voiceprints), (1, 1));
+        // There may be no microphone: then the dialog says so
+        w.invoke_open_microphone();
+        self.shot("microphone").await;
+        w.invoke_listen();
+        self.wait().await;
+        w.invoke_stop_listening();
+        for _ in 0..100 {
+            self.wait().await;
+            if !w.get_listening() {
+                break;
+            }
+        }
+        println!("microphone: {}", w.get_dialog_error());
+        assert!(!w.get_listening() && w.get_people().row_data(2).unwrap().voiceprints == 1);
+        w.set_dialog(Dialog::People);
         w.invoke_set_consent(id("Zoe"), false);
+        assert_eq!(w.get_people().row_data(2).unwrap().voiceprints, 0);
+        w.invoke_add_person(" Dora ".into(), true);
+        self.fine();
+        assert_eq!(w.get_people().row_data(w.get_person() as usize).unwrap().name, "Dora");
+        w.invoke_open_person();
+        self.shot("person").await;
+        w.invoke_save_notes(id("Dora"), "from the choir".into());
+        assert!(w.get_dialog() == Dialog::People);
+        let file = self.data.join("people.json");
+        self.app.export_people(&file, "");
+        w.invoke_delete_person(id("Dora"));
+        self.app.import_people(&file);
+        self.fine();
+        self.shot("people-imported").await;
+        assert_eq!(w.get_people().iter().find(|p| p.name == "Dora").unwrap().notes, "from the choir");
+        w.invoke_delete_person(id("Dora"));
         w.invoke_merge_people(id("Ben"), id("Carla"));
         w.invoke_delete_person(id("Zoe"));
         self.fine();
         assert_eq!((w.get_people().row_count(), w.get_person()), (1, -1));
         w.set_dialog(Dialog::None);
 
+        // Devices
+        w.invoke_open_live();
+        w.invoke_check_devices();
+        for _ in 0..100 {
+            self.wait().await;
+            if !w.get_searching_devices() {
+                break;
+            }
+        }
+        assert!(!w.get_searching_devices());
+        self.shot("devices").await;
+        if w.get_devices().row_count() > 0 {
+            w.invoke_use_device(0);
+            assert_eq!(w.get_microphone() + w.get_output(), 1);
+        } else {
+            w.invoke_stop_checking();
+        }
+        assert!(w.get_dialog() == Dialog::None);
+        self.shot("record").await;
+        w.invoke_select(0);
+
         // Settings
         w.invoke_open_settings();
         self.shot("settings").await;
-        for (tab, x) in [("vocabulary", 380.0), ("speakers", 510.0), ("voiceprints", 645.0), ("general", 772.0)] {
+        for (tab, x) in [("vocabulary", 380.0), ("speakers", 490.0), ("live", 580.0), ("voiceprints", 680.0), ("general", 790.0)] {
             self.click(x, 149.0).await;
             self.shot(&format!("settings-{tab}")).await;
         }
         w.set_settings(Settings { languages: "xx".into(), ..w.get_settings() });
         w.invoke_save_settings();
         assert!(w.get_dialog() == Dialog::Settings && w.get_dialog_error() != "");
-        w.set_settings(Settings { languages: "de".into(), vocabulary: "FAU\nFan Fress -> Fentriss".into(), language: "de".into(), ..w.get_settings() });
+        w.set_settings(Settings { languages: "de".into(), vocabulary: "FAU\nFan Fress -> Fentriss".into(), language: "de".into(), refine_model: "base".into(), step: 1.5, ..w.get_settings() });
         w.invoke_save_settings();
         self.fine();
         let saved = std::fs::read_to_string(self.data.join("config/config.toml")).expect("settings");
         println!("{saved}");
-        assert!(w.get_dialog() == Dialog::None && saved.contains("Fentriss") && !saved.contains("beam_size") && !saved.contains("model"));
+        assert!(w.get_dialog() == Dialog::None && saved.contains("Fentriss") && saved.contains("step = 1.5") && saved.contains("refine_model = \"base\"") && !saved.contains("beam_size") && !saved.contains("\nmodel"));
         self.shot("german").await;
         w.window().set_size(slint::LogicalSize::new(960.0, 560.0));
         w.invoke_select_line(1, false, false);
@@ -213,7 +271,12 @@ fn main() {
     session(&path("sessions"));
     let people = Voiceprints::open(&path("voices.sqlite")).expect("people");
     for name in ["Ann", "Ben", "Carla"] {
-        people.add_person(name, name != "Ben").expect("person");
+        let id = people.add_person(name, name != "Ben").expect("person");
+        let sample = |vector: [f32; 2]| Sample { vector: vector.into(), seconds: 6.0, kind: Kind::Wideband };
+        if name == "Ann" {
+            people.learn(id, &Config::default().speakers.embedding_model, &[sample([1.0, 0.0])], Some("2027-01-01_100000_talk"), 30).expect("voice");
+            people.learn(id, "older", &[sample([0.0, 1.0])], Some("/home/me/ann.wav"), 30).expect("voice");
+        }
     }
     let config = Config { sessions_dir: path("sessions").to_string_lossy().into_owned(), voiceprints: Some(path("voices.sqlite")), file: Some(path("config/config.toml")), ..Default::default() };
     let app = App::new(config).expect("window");

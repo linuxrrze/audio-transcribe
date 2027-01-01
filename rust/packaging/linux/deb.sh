@@ -15,6 +15,8 @@ export GGML_NATIVE=OFF CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/portabl
 mkdir -p "$out" target/package
 python3 packaging/licenses.py target/package/THIRD-PARTY.txt
 cargo build --release --locked --features gui --bin tx
+tx=$CARGO_TARGET_DIR/release/tx
+for shell in bash zsh fish; do "$tx" completion $shell > target/package/tx.$shell; done
 cat > target/package/changelog <<END
 transcribe ($version) unstable; urgency=medium
 

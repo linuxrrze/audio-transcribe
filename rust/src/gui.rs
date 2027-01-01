@@ -9,18 +9,21 @@ use std::sync::Arc;
 use anyhow::{bail, ensure, Result};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
+use crate::audio;
 use crate::config::Config;
 use crate::editing;
 use crate::export::{clock, Format};
-use crate::identity;
+use crate::identity::{self, Kind};
 use crate::model::Transcript;
 use crate::models;
 use crate::pipeline::{self, Stage};
 use crate::player::{Player, Recording};
+use crate::setup::{self, Profile, PROFILES};
 use crate::store;
 use crate::vocabulary::Vocabulary;
 use crate::voiceprints::Voiceprints;
 
+mod devices;
 mod live;
 
 slint::include_modules!();
@@ -45,6 +48,7 @@ pub struct App {
     player: RefCell<Option<Player>>,
     clock: slint::Timer,
     live: live::Live,
+    check: devices::Check,
 }
 
 thread_local! {
@@ -108,6 +112,7 @@ impl App {
             player: RefCell::default(),
             clock: slint::Timer::default(),
             live: live::Live::default(),
+            check: devices::Check::default(),
         });
         APP.with(|a| *a.borrow_mut() = Rc::downgrade(&app));
         app.connect();
@@ -189,6 +194,7 @@ impl App {
         on!(on_seek, |app, seconds| app.seek(f64::from(seconds)));
         on!(on_open_people, |app| {
             app.window.set_person(-1);
+            app.window.set_people_notice("".into());
             app.window.set_dialog(Dialog::People);
             app.people(|_| Ok(()));
         });
@@ -196,9 +202,41 @@ impl App {
         on!(on_merge_people, |app, keep, drop| app.people(|db| db.merge(keep.into(), drop.into())));
         on!(on_set_consent, |app, id, given| app.people(|db| db.set_consent(id.into(), given)));
         on!(on_delete_person, |app, id| app.people(|db| db.delete(id.into())));
-        on!(on_learn_from_file, |app, name, consent| {
-            app.ask(app.file_dialog().pick_file(), move |app, file| app.learn_from_file(file, name.into(), consent));
+        on!(on_add_person, |app, name, consent| {
+            app.people(|db| db.add_person(&name, consent).map(drop));
+            let place = app.window.get_people().iter().position(|p| p.name.trim() == name.trim());
+            place.into_iter().for_each(|i| app.window.set_person(i as i32));
         });
+        on!(on_learn_from_file, |app, name| {
+            app.ask(app.file_dialog().pick_file(), move |app, file| {
+                let source = file.to_string_lossy().into_owned();
+                app.learn(name.into(), source, move || audio::load(&file));
+            });
+        });
+        on!(on_open_microphone, |app| app.open_microphone());
+        on!(on_listen, |app| app.listen());
+        on!(on_stop_listening, |app| app.stop_listening());
+        on!(on_open_person, |app| {
+            app.window.set_dialog(Dialog::Person);
+            app.people(|_| Ok(()));
+        });
+        on!(on_save_notes, |app, id, notes| {
+            app.people(|db| db.set_notes(id.into(), &notes));
+            if app.window.get_dialog_error() == "" {
+                app.window.set_dialog(Dialog::People);
+            }
+        });
+        on!(on_forget_voiceprint, |app, id| app.people(|db| db.forget(id.into())));
+        on!(on_import_people, |app| {
+            app.ask(app.file_dialog().add_filter("json", &["json"]).pick_file(), |app, file| app.import_people(&file));
+        });
+        on!(on_export_people, |app, name| {
+            let dialog = app.file_dialog().set_file_name("voiceprints.json").add_filter("json", &["json"]);
+            app.ask(dialog.save_file(), move |app, file| app.export_people(&file, &name));
+        });
+        on!(on_check_devices, |app| app.check_devices());
+        on!(on_stop_checking, |app| app.stop_checking());
+        on!(on_use_device, |app, i| app.use_device(i as usize));
         on!(on_open_settings, |app| {
             app.offer_settings();
             app.window.set_dialog(Dialog::Settings);
@@ -211,6 +249,7 @@ impl App {
         });
         on!(on_save_settings, |app| app.save_settings());
         on!(on_finish_setup, |app| {
+            app.choose_profile();
             if app.save_settings() && app.window.get_missing() != "" {
                 app.download();
             }
@@ -280,7 +319,7 @@ impl App {
         // May have to listen to the recording again
         std::thread::spawn(move || {
             let learned = || {
-                let db = learn.then(|| Voiceprints::open(&config.voiceprints()?)).transpose()?;
+                let db = learn.then(|| Voiceprints::of(&config)).transpose()?;
                 identity::name_speaker(&dir, &id, &name, consent, &config, db.as_ref())
             };
             let problem = match learned() {
@@ -549,11 +588,14 @@ impl App {
     fn people(&self, change: impl FnOnce(&Voiceprints) -> Result<()>) {
         let w = &self.window;
         let before = w.get_people().row_data(w.get_person().max(0) as usize).filter(|_| w.get_person() >= 0);
-        let result = self.config.borrow().voiceprints().and_then(|path| Voiceprints::open(&path)).and_then(|db| {
+        let result = Voiceprints::of(&self.config.borrow()).and_then(|db| {
             let changed = change(&db);
+            let used = self.config.borrow().speakers.embedding_model.clone();
+            let chosen = before.as_ref().map(|b| db.list(b.id.into())).transpose()?.unwrap_or_default();
+            w.set_voiceprints(model(chosen.into_iter().map(|v| voiceprint(v, &used))));
             let rows = db.persons()?.into_iter().map(|p| {
                 let consent = p.consent_at.unwrap_or_default().chars().take(10).collect::<String>();
-                Ok(PersonRow { id: p.id as i32, voiceprints: db.count(p.id)? as i32, consent: consent.into(), name: p.name.into() })
+                Ok(PersonRow { id: p.id as i32, voiceprints: db.count(p.id)? as i32, consent: consent.into(), name: p.name.into(), notes: p.notes.into() })
             });
             let rows = rows.collect::<Result<Vec<_>>>()?;
             // Their place may be another one now
@@ -567,17 +609,40 @@ impl App {
         w.set_dialog_error(result.err().map(|e| format!("{e:#}")).unwrap_or_default().into());
     }
 
-    /// Learns a voice from a recording of one person.
-    pub fn learn_from_file(&self, file: PathBuf, name: String, consent: bool) {
+    /// Learns the voice of a known person, who agreed, from what `recording` gives.
+    fn learn(&self, name: String, source: String, recording: impl FnOnce() -> Result<Vec<f32>> + Send + 'static) {
         self.start(&name, LEARNING);
+        self.window.set_people_notice("".into());
         let config = self.config.borrow().clone();
         std::thread::spawn(move || {
-            let learn = || identity::enroll_file(&Voiceprints::open(&config.voiceprints()?)?, name.trim(), &file, consent, &config);
+            let learn = || identity::enroll_recording(&Voiceprints::of(&config)?, &name, &recording()?, &source, false, &config);
             let result = learn();
             on_app(move |app| {
                 app.window.set_running(false);
-                app.people(|_| result.map(|_| ()));
+                if let Ok(new) = result {
+                    app.window.set_people_notice(app.window.global::<Names>().invoke_learnt(name.into(), new as i32));
+                }
+                app.people(|_| result.map(drop));
             });
+        });
+    }
+
+    /// Writes one person's voiceprints to a file, or all.
+    pub fn export_people(&self, file: &Path, name: &str) {
+        let names: Vec<String> = Some(name.to_string()).filter(|n| !n.is_empty()).into_iter().collect();
+        self.people(|db| {
+            let count = db.export(file, &names)?;
+            self.window.set_people_notice(self.window.global::<Names>().invoke_exported(count as i32));
+            Ok(())
+        });
+    }
+
+    pub fn import_people(&self, file: &Path) {
+        let most = self.config.borrow().speakers.max_exemplars_per_person;
+        self.people(|db| {
+            let (people, new) = db.import(file, most)?;
+            self.window.set_people_notice(self.window.global::<Names>().invoke_imported(people as i32, new as i32));
+            Ok(())
         });
     }
 
@@ -590,6 +655,14 @@ impl App {
         if !names.iter().any(|n| *n == c.asr.model) {
             names.insert(0, c.asr.model.as_str().into());
         }
+        // For after a recording: the same, or one of them
+        let (better, same) = (&c.live.refine_model, w.global::<Names>().get_same_model());
+        let mut choices = names.clone();
+        if !better.is_empty() && !choices.iter().any(|n| n == better) {
+            choices.insert(0, better.as_str().into());
+        }
+        w.set_refine_index(choices.iter().position(|n| n == better).map_or(0, |i| i as i32 + 1));
+        w.set_refine_models(model(std::iter::once(same).chain(choices)));
         w.set_models(model(names));
         w.set_settings(settings(&c));
         w.set_saved_in(c.file.as_ref().map(|f| f.display().to_string()).unwrap_or_default().into());
@@ -600,18 +673,22 @@ impl App {
     pub fn open_setup(&self) {
         self.offer_settings();
         let w = &self.window;
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        let recommended = recommended(cores, cfg!(any(feature = "vulkan", feature = "metal", feature = "cuda")));
-        let size = |name: &str| {
-            let mut config = self.config.borrow().clone();
-            config.asr.model = name.into();
-            models::total_size(&models::needed(&config, true)).unwrap_or_default().into()
-        };
-        w.set_setup_sizes(model(["base", "small", "large-v3-turbo"].map(size)));
-        w.set_cores(cores as i32);
-        w.set_recommended(recommended.into());
-        w.set_settings(Settings { model: recommended.into(), ..w.get_settings() });
+        let config = self.config.borrow();
+        w.set_setup_sizes(model(PROFILES.iter().map(|p| p.size(&config).into())));
+        w.set_cores(setup::cores() as i32);
+        w.set_recommended(setup::recommended().name.into());
+        w.set_profile(w.get_recommended());
         w.set_dialog(Dialog::Setup);
+    }
+
+    /// The first start's choice of models, as settings.
+    fn choose_profile(&self) {
+        let w = &self.window;
+        if let Some(profile) = Profile::find(&w.get_profile()) {
+            let mut config = self.config.borrow().clone();
+            profile.apply(&mut config);
+            w.set_settings(Settings { model: config.asr.model.into(), refine_model: config.live.refine_model.into(), ..w.get_settings() });
+        }
     }
 
     /// Takes over what was entered; returns whether it is valid and saved.
@@ -746,15 +823,6 @@ fn report(stage: Stage, share: f64, cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-/// `small` needs some processor, `large-v3-turbo` a graphics card.
-fn recommended(cores: usize, gpu: bool) -> &'static str {
-    match cores {
-        _ if gpu => "large-v3-turbo",
-        8.. => "small",
-        _ => "base",
-    }
-}
-
 fn settings(c: &Config) -> Settings {
     let vocabulary = Vocabulary { terms: c.asr.vocabulary.clone(), corrections: c.asr.corrections.clone() };
     Settings {
@@ -766,11 +834,20 @@ fn settings(c: &Config) -> Settings {
         style_prompt: c.asr.style_prompt,
         vocabulary: vocabulary.to_text().into(),
         threshold: c.speakers.diarize_threshold,
+        live_threshold: c.speakers.live_threshold,
+        live_threshold_telephone: c.speakers.live_threshold_narrowband,
         resegment: c.speakers.resegment,
         silhouette: c.speakers.speaker_count == "silhouette",
         num_threads: c.speakers.num_threads,
         identify: c.speakers.identify_known,
         store: c.speakers.store_voiceprints,
+        encrypt: c.speakers.encrypt_voiceprints,
+        refine: c.live.refine,
+        refine_model: c.live.refine_model.as_str().into(),
+        step: c.live.step as f32,
+        end_silence: c.live.end_silence as f32,
+        max_buffer: c.live.max_buffer as f32,
+        live_beam_size: c.live.beam_size,
         high: c.speakers.match_threshold_high as f32,
         low: c.speakers.match_threshold_low as f32,
         margin: c.speakers.match_margin as f32,
@@ -801,11 +878,20 @@ fn changed(old: &Config, s: &Settings) -> Result<Config> {
     c.asr.vocabulary = vocabulary.terms;
     c.asr.corrections = vocabulary.corrections;
     c.speakers.diarize_threshold = share(old.speakers.diarize_threshold.into(), s.threshold) as f32;
+    c.speakers.live_threshold = share(old.speakers.live_threshold.into(), s.live_threshold) as f32;
+    c.speakers.live_threshold_narrowband = share(old.speakers.live_threshold_narrowband.into(), s.live_threshold_telephone) as f32;
     c.speakers.resegment = s.resegment;
     c.speakers.speaker_count = if s.silhouette { "silhouette" } else { "estimate" }.into();
     c.speakers.num_threads = s.num_threads;
     c.speakers.identify_known = s.identify;
     c.speakers.store_voiceprints = s.store;
+    c.speakers.encrypt_voiceprints = s.encrypt;
+    c.live.refine = s.refine;
+    c.live.refine_model = s.refine_model.trim().into();
+    c.live.step = share(old.live.step, s.step);
+    c.live.end_silence = share(old.live.end_silence, s.end_silence);
+    c.live.max_buffer = share(old.live.max_buffer, s.max_buffer);
+    c.live.beam_size = s.live_beam_size;
     c.speakers.match_threshold_high = share(old.speakers.match_threshold_high, s.high);
     c.speakers.match_threshold_low = share(old.speakers.match_threshold_low, s.low).min(c.speakers.match_threshold_high);
     c.speakers.match_margin = share(old.speakers.match_margin, s.margin);
@@ -814,6 +900,19 @@ fn changed(old: &Config, s: &Settings) -> Result<Config> {
     c.sessions_dir = s.sessions_dir.trim().into();
     c.keep_file_audio = s.keep_audio;
     Ok(c)
+}
+
+fn voiceprint(v: crate::voiceprints::Info, model: &str) -> VoiceprintRow {
+    let source = v.source.unwrap_or_default();
+    VoiceprintRow {
+        id: v.id as i32,
+        when: v.created_at.chars().take(16).collect::<String>().replace('T', " ").into(),
+        // files have their whole path
+        source: name_of(Path::new(&source)).into(),
+        seconds: v.seconds.round() as i32,
+        telephone: v.kind == Kind::Narrowband,
+        used: v.model == model,
+    }
 }
 
 fn name_of(file: &Path) -> String {
@@ -907,10 +1006,5 @@ mod tests {
                 assert!(german.contains(&format!("msgid \"{}\"\n", &text[1])), "{}", &text[1]);
             }
         }
-    }
-
-    #[test]
-    fn a_model_for_the_computer() {
-        assert_eq!((recommended(4, false), recommended(16, false), recommended(4, true)), ("base", "small", "large-v3-turbo"));
     }
 }

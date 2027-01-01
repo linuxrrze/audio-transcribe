@@ -50,6 +50,13 @@ jobs:
           SLINT_BACKEND=winit-software timeout 300 xvfb-run -a -s "-screen 0 1400x1000x24" target/release/examples/dialogs dialogs 2> log.txt ||
               { cat log.txt; grep -A3 panicked log.txt | sed 's/^/::error::/'; exit 1; }
 
+      - name: Keyring
+        run: |
+          sudo apt-get install -y gnome-keyring dbus-daemon
+          python3 -m venv venv
+          venv/bin/pip install --quiet keyring
+          dbus-run-session -- sh -c 'printf "\n" | gnome-keyring-daemon --unlock --components=secrets > /dev/null && packaging/check-keyring.sh target/release/tx venv/bin/python'
+
   deb:
     # The oldest supported Ubuntu: the program needs the glibc it was built with, or a newer one
     runs-on: ubuntu-24.04
@@ -138,6 +145,10 @@ jobs:
           if grep -aqi vcruntime140 "$folder/tx.exe"; then echo "::error::needs the Visual C++ runtime"; exit 1; fi
           # shellcheck disable=SC2086
           SLINT_BACKEND=winit-software packaging/check.sh "$folder/tx.exe" "$folder/Transcribe.exe" speech.wav $WORDS
+      - name: Keyring
+        run: |
+          python -m pip install --quiet keyring
+          packaging/check-keyring.sh "$(echo unpacked/*)/tx.exe" python
       - uses: actions/upload-artifact@v4
         with:
           name: rust-windows
@@ -162,6 +173,14 @@ jobs:
           programs=unpacked/Transcribe.app/Contents/MacOS
           # shellcheck disable=SC2086
           SLINT_BACKEND=winit-software packaging/check.sh $programs/tx $programs/Transcribe speech.wav $WORDS
+      - name: Keyring
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install --quiet keyring
+          # The process of this workflow has no window to ask the user in
+          packaging/check-keyring.sh unpacked/Transcribe.app/Contents/MacOS/tx venv/bin/python
+      - name: The helper for single applications
+        run: unpacked/Transcribe.app/Contents/MacOS/transcribe-audiotap --list
       - uses: actions/upload-artifact@v4
         with:
           name: rust-macos

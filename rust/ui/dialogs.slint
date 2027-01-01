@@ -3,7 +3,7 @@
 import { LineEdit, TextEdit, CheckBox, ComboBox, SpinBox, Slider, TabWidget, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Card, TextButton } from "theme.slint";
 
-export enum Dialog { none, name, name-live, join, line, count, people, settings, setup }
+export enum Dialog { none, name, name-live, join, line, count, people, person, microphone, devices, settings, setup }
 
 export struct SpeakerRow {
     id: string,
@@ -21,6 +21,33 @@ export struct PersonRow {
     voiceprints: int,
     // the day they agreed, or empty
     consent: string,
+    notes: string,
+}
+
+export struct VoiceprintRow {
+    id: int,
+    when: string,
+    // the session or file it is from
+    source: string,
+    seconds: int,
+    // from a telephone
+    telephone: bool,
+    // made with the current model; others are not used
+    used: bool,
+}
+
+// What can be recorded
+export struct DeviceRow {
+    name: string,
+    // 0 microphone, 1 output, 2 application
+    kind: int,
+    // the usual one, or an application that plays
+    active: bool,
+    // 0 to 1
+    level: float,
+    most: float,
+    receiving: bool,
+    problem: string,
 }
 
 export struct Settings {
@@ -32,11 +59,21 @@ export struct Settings {
     style-prompt: bool,
     vocabulary: string,
     threshold: float,
+    live-threshold: float,
+    live-threshold-telephone: float,
     resegment: bool,
     silhouette: bool,
     num-threads: int,
     identify: bool,
     store: bool,
+    encrypt: bool,
+    refine: bool,
+    // empty: the same
+    refine-model: string,
+    step: float,
+    end-silence: float,
+    max-buffer: float,
+    live-beam-size: int,
     high: float,
     low: float,
     margin: float,
@@ -55,6 +92,16 @@ export global Names {
     out property <string> usual-microphone: @tr("Usual microphone");
     out property <string> usual-output: @tr("Usual output");
     out property <string> recording: @tr("Recording");
+    out property <string> same-model: @tr("The same as live");
+    pure public function exported(n: int) -> string {
+        @tr("{} voiceprints written. The file is not encrypted: keep it safe.", n)
+    }
+    pure public function imported(people: int, n: int) -> string {
+        @tr("{} people, {} new voiceprints", people, n)
+    }
+    pure public function learnt(name: string, n: int) -> string {
+        @tr("{}: {} new voiceprints", name, n)
+    }
     pure public function app(name: string) -> string {
         @tr("Application: {}", name)
     }
@@ -303,12 +350,20 @@ export component PeopleDialog inherits Modal {
     // voiceprints may be stored, and the models are there
     in property <bool> may-learn;
     in property <bool> busy;
+    // what was done last
+    in property <string> notice;
     in-out property <int> current: -1;
     callback rename(id: int, name: string);
     callback merge(keep: int, drop: int);
     callback consent(id: int, given: bool);
     callback delete(id: int);
-    callback learn(name: string, consent: bool);
+    callback add(name: string, consent: bool);
+    callback learn(name: string);
+    callback listen();
+    callback details();
+    callback import();
+    // of one person, or with an empty name of all
+    callback export(name: string);
     property <bool> chosen: root.current >= 0 && root.current < root.people.length;
     title: @tr("People");
     card-width: 620px;
@@ -319,7 +374,7 @@ export component PeopleDialog inherits Modal {
         text: @tr("People whose voices are recognised. Voiceprints are biometric data: they stay on this computer and need the person's consent.");
     }
     Rectangle {
-        height: clamp(root.height - 500px, 60px, 190px);
+        height: clamp(root.height - 536px, 60px, 190px);
         border-width: 1px;
         border-radius: 7px;
         border-color: Theme.border;
@@ -427,9 +482,28 @@ export component PeopleDialog inherits Modal {
                 text: @tr("Learn from a recording…");
                 enabled: !root.busy && root.may-learn && person.consent != "";
                 clicked => {
-                    root.learn(person.name, false);
+                    root.learn(person.name);
                 }
             }
+            TextButton {
+                small: true;
+                text: @tr("Learn from the microphone…");
+                enabled: !root.busy && root.may-learn && person.consent != "";
+                clicked => {
+                    root.listen();
+                }
+            }
+            TextButton {
+                small: true;
+                text: @tr("Notes, voiceprints…");
+                clicked => {
+                    root.details();
+                }
+            }
+        }
+        if i == root.current: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
             if person.consent == "": TextButton {
                 small: true;
                 text: @tr("The person agreed");
@@ -462,22 +536,285 @@ export component PeopleDialog inherits Modal {
         spacing: 8px;
         new-name := LineEdit {
             placeholder-text: @tr("Name of someone new");
-            enabled: root.may-learn && !root.busy;
+            enabled: !root.busy;
         }
         TextButton {
-            text: @tr("Learn from a recording…");
-            enabled: root.may-learn && !root.busy && new-name.text != "" && agreed.checked;
+            text: @tr("Add");
+            enabled: !root.busy && new-name.text != "";
             clicked => {
-                root.learn(new-name.text, true);
+                root.add(new-name.text, agreed.checked);
+                new-name.text = "";
+                agreed.checked = false;
             }
         }
     }
     agreed := CheckBox {
         text: @tr("The person agreed to storing their voiceprint");
-        enabled: root.may-learn && !root.busy;
+        enabled: !root.busy;
     }
     Hint {
-        text: root.may-learn ? @tr("The recording must have only this person speaking, for 3 seconds or more.") : @tr("Learning voices needs the models, and voiceprints turned on in the settings.");
+        text: root.may-learn ? @tr("A voice is learnt from 3 seconds or more in which only this person speaks.") : @tr("Learning voices needs the models, and voiceprints turned on in the settings.");
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        TextButton {
+            text: @tr("Import…");
+            enabled: !root.busy;
+            clicked => {
+                root.import();
+            }
+        }
+        TextButton {
+            text: root.chosen ? @tr("Export this person…") : @tr("Export all…");
+            enabled: !root.busy && root.people.length > 0;
+            clicked => {
+                root.export(root.chosen ? root.people[root.current].name : "");
+            }
+        }
+        Hint {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: root.notice;
+        }
+        TextButton {
+            text: @tr("Close");
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
+// Notes about a person, and their voiceprints one by one
+export component PersonDialog inherits Modal {
+    in property <PersonRow> person;
+    in property <[VoiceprintRow]> voiceprints;
+    callback save(notes: string);
+    callback forget(id: int);
+    title: root.person.name;
+    card-width: 620px;
+    init => {
+        self.focus();
+    }
+    Text {
+        text: @tr("Notes");
+        color: Theme.text;
+        font-size: 13px;
+    }
+    notes := TextEdit {
+        height: 72px;
+        text: root.person.notes;
+    }
+    Rectangle {
+        height: clamp(root.height - 360px, 100px, 260px);
+        border-width: 1px;
+        border-radius: 7px;
+        border-color: Theme.border;
+        if root.voiceprints.length == 0: Text {
+            text: @tr("No voiceprints yet.");
+            color: Theme.muted;
+        }
+        ListView {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            for v in root.voiceprints: HorizontalLayout {
+                padding: 4px;
+                padding-left: 10px;
+                spacing: 12px;
+                Text {
+                    width: 116px;
+                    text: v.when;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: v.source;
+                    color: Theme.text;
+                    font-size: 13px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: !v.used ? @tr("other model, not used") : v.telephone ? @tr("telephone") : "";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    width: 34px;
+                    text: v.seconds + " s";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                SureButton {
+                    action: @tr("Delete");
+                    sure => {
+                        root.forget(v.id);
+                    }
+                }
+            }
+        }
+    }
+    Answer {
+        text: @tr("Save");
+        close => {
+            root.close();
+        }
+        done => {
+            root.save(notes.text);
+        }
+    }
+}
+
+// How loud it is
+export component Meter inherits Rectangle {
+    // 0 to 1
+    in property <float> level;
+    // the loudest so far; 0: not shown
+    in property <float> most;
+    width: 150px;
+    accessible-role: progress-indicator;
+    accessible-label: @tr("Level");
+    accessible-value: round(root.level * 100) + " %";
+    Rectangle {
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.border;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.level, 0, 1);
+            background: root.level > 0.92 ? Theme.danger : Theme.accent;
+            animate width { duration: 80ms; }
+        }
+        if root.most > 0: Rectangle {
+            x: (parent.width - 2px) * clamp(root.most, 0, 1);
+            width: 2px;
+            background: Theme.muted;
+        }
+    }
+}
+
+// Learns a voice from what someone says now
+export component MicrophoneDialog inherits Modal {
+    in property <string> person;
+    in property <[string]> microphones;
+    in-out property <int> microphone;
+    in property <bool> listening;
+    in property <int> seconds;
+    in property <float> share;
+    in property <float> level;
+    callback listen();
+    title: @tr("The voice of {}", root.person);
+    init => {
+        self.focus();
+    }
+    ComboBox {
+        model: root.microphones;
+        current-index <=> root.microphone;
+        enabled: !root.listening;
+    }
+    Hint {
+        text: @tr("Only {} should speak, as usual, for {} seconds: about the weather, or read something aloud.", root.person, root.seconds);
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Meter {
+            level: root.level;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.listening ? @tr("Recording, {} seconds left", ceil(root.seconds * (1 - root.share))) : "";
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+    Answer {
+        text: @tr("Start");
+        enabled: !root.listening;
+        close => {
+            root.close();
+        }
+        done => {
+            root.listen();
+        }
+    }
+}
+
+// How loud everything is that can be recorded
+export component DevicesDialog inherits Modal {
+    in property <[DeviceRow]> devices;
+    in property <bool> searching;
+    callback use(device: int);
+    title: @tr("Check devices");
+    card-width: 680px;
+    init => {
+        self.focus();
+    }
+    Hint {
+        text: @tr("Speak, and play something or let somebody in the call speak: the devices that move are the right ones.");
+    }
+    Rectangle {
+        height: clamp(root.height - 260px, 160px, 340px);
+        border-width: 1px;
+        border-radius: 7px;
+        border-color: Theme.border;
+        if root.devices.length == 0: Text {
+            text: root.searching ? @tr("Opening the devices…") : @tr("There are no sound devices.");
+            color: Theme.muted;
+        }
+        ListView {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            for device[i] in root.devices: HorizontalLayout {
+                padding: 6px;
+                padding-left: 10px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text {
+                        text: device.name;
+                        color: Theme.text;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: device.problem != "" ? device.problem : (device.kind == 0 ? @tr("Microphone") : device.kind == 1 ? @tr("What the computer plays") : @tr("Application"))
+                            + (!device.active ? "" : device.kind == 2 ? " · " + @tr("playing") : " · " + @tr("usual"));
+                        color: device.problem != "" ? Theme.danger : Theme.muted;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                if device.problem == "" && !device.receiving: Text {
+                    text: @tr("nothing comes");
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Meter {
+                    level: device.level;
+                    most: device.most;
+                }
+                TextButton {
+                    small: true;
+                    text: @tr("Use");
+                    clicked => {
+                        root.use(i);
+                    }
+                }
+            }
+        }
     }
     HorizontalLayout {
         alignment: end;
@@ -508,16 +845,18 @@ component Share inherits HorizontalLayout {
     in-out property <float> value;
     in property <float> minimum: 0;
     in property <float> maximum: 1;
+    in property <float> step: 0.01;
+    in property <string> unit;
     spacing: 12px;
     Slider {
         minimum: root.minimum;
         maximum: root.maximum;
-        step: 0.01;
+        step: root.step;
         value <=> root.value;
     }
     Text {
-        width: 34px;
-        text: round(root.value * 100) / 100;
+        width: root.unit == "" ? 34px : 48px;
+        text: round(root.value * 100) / 100 + root.unit;
         color: Theme.text;
         vertical-alignment: center;
     }
@@ -541,6 +880,9 @@ component Language inherits ComboBox {
 export component SettingsDialog inherits Modal {
     in-out property <Settings> settings;
     in property <[string]> models;
+    // the first one: the same model
+    in property <[string]> refine-models;
+    in property <int> refine-index;
     in property <string> saved-in;
     callback browse();
     callback save();
@@ -658,12 +1000,92 @@ export component SettingsDialog inherits Modal {
                     }
                 }
                 Setting {
+                    label: @tr("Same voice from similarity, live");
+                    Share {
+                        minimum: 0.1;
+                        maximum: 0.9;
+                        value <=> root.settings.live-threshold;
+                    }
+                }
+                Setting {
+                    label: @tr("– by telephone");
+                    Share {
+                        minimum: 0.1;
+                        maximum: 0.9;
+                        value <=> root.settings.live-threshold-telephone;
+                    }
+                }
+                Setting {
                     label: @tr("Threads (0: automatic)");
                     SpinBox {
                         maximum: 64;
                         value: root.settings.num-threads;
                         edited(value) => {
                             root.settings.num-threads = value;
+                        }
+                    }
+                }
+            }
+        }
+        Tab {
+            title: @tr("Live");
+            Page {
+                CheckBox {
+                    text: @tr("Transcribe the recording once more at the end (recommended)");
+                    checked: root.settings.refine;
+                    toggled => {
+                        root.settings.refine = self.checked;
+                    }
+                }
+                Setting {
+                    label: @tr("Whisper model for that");
+                    ComboBox {
+                        model: root.refine-models;
+                        current-index: root.refine-index;
+                        enabled: root.settings.refine;
+                        selected => {
+                            root.settings.refine-model = self.current-index == 0 ? "" : self.current-value;
+                        }
+                    }
+                }
+                Setting {
+                    label: @tr("New text every");
+                    Share {
+                        minimum: 0.25;
+                        maximum: 5;
+                        step: 0.25;
+                        unit: " s";
+                        value <=> root.settings.step;
+                    }
+                }
+                Setting {
+                    label: @tr("Pause that ends a sentence");
+                    Share {
+                        minimum: 0.1;
+                        maximum: 3;
+                        step: 0.1;
+                        unit: " s";
+                        value <=> root.settings.end-silence;
+                    }
+                }
+                Setting {
+                    label: @tr("Longest piece without a pause");
+                    Share {
+                        minimum: 4;
+                        maximum: 30;
+                        step: 1;
+                        unit: " s";
+                        value <=> root.settings.max-buffer;
+                    }
+                }
+                Setting {
+                    label: @tr("Beam size");
+                    SpinBox {
+                        minimum: 1;
+                        maximum: 10;
+                        value: root.settings.live-beam-size;
+                        edited(value) => {
+                            root.settings.live-beam-size = value;
                         }
                     }
                 }
@@ -684,6 +1106,13 @@ export component SettingsDialog inherits Modal {
                     checked: root.settings.store;
                     toggled => {
                         root.settings.store = self.checked;
+                    }
+                }
+                CheckBox {
+                    text: @tr("Encrypt new voiceprints (key in the system's keyring)");
+                    checked: root.settings.encrypt;
+                    toggled => {
+                        root.settings.encrypt = self.checked;
                     }
                 }
                 Setting {
@@ -812,9 +1241,11 @@ component Choice inherits Rectangle {
 // The first start
 export component SetupDialog inherits Modal {
     in-out property <Settings> settings;
+    // fast, balanced, accurate
+    in-out property <string> profile;
     in property <int> cores;
     in property <string> recommended;
-    // of base, small and large-v3-turbo with the other models
+    // of these three, with all models
     in property <[string]> sizes;
     callback save();
     title: @tr("Set up Transcribe");
@@ -822,34 +1253,34 @@ export component SetupDialog inherits Modal {
     init => {
         self.focus();
     }
-    pure function about(model: string, size: string) -> string {
-        size + (model == root.recommended ? " · " + @tr("recommended for this computer ({} processor cores)", root.cores) : "")
+    pure function about(profile: string, size: string) -> string {
+        size + (profile == root.recommended ? " · " + @tr("recommended for this computer ({} processor cores)", root.cores) : "")
     }
     Hint {
         text: @tr("Everything runs on this computer. Choose a model for speech recognition; all of this can be changed later in the settings.");
     }
     Choice {
-        title: @tr("Fast: base");
-        detail: root.about("base", root.sizes[0]);
-        chosen: root.settings.model == "base";
+        title: @tr("Fast: base, and small after a recording");
+        detail: root.about("fast", root.sizes[0]);
+        chosen: root.profile == "fast";
         choose => {
-            root.settings.model = "base";
+            root.profile = "fast";
         }
     }
     Choice {
         title: @tr("Balanced: small");
-        detail: root.about("small", root.sizes[1]);
-        chosen: root.settings.model == "small";
+        detail: root.about("balanced", root.sizes[1]);
+        chosen: root.profile == "balanced";
         choose => {
-            root.settings.model = "small";
+            root.profile = "balanced";
         }
     }
     Choice {
-        title: @tr("Accurate, but slow without a graphics card: large-v3-turbo");
-        detail: root.about("large-v3-turbo", root.sizes[2]);
-        chosen: root.settings.model == "large-v3-turbo";
+        title: @tr("Accurate: small, and large-v3-turbo after a recording (slow without a graphics card)");
+        detail: root.about("accurate", root.sizes[2]);
+        chosen: root.profile == "accurate";
         choose => {
-            root.settings.model = "large-v3-turbo";
+            root.profile = "accurate";
         }
     }
     Setting {

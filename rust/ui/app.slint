@@ -1,9 +1,9 @@
 import { ListView, LineEdit, ComboBox, Slider } from "std-widgets.slint";
 import { Theme, Card, TextButton } from "theme.slint";
-import { Dialog, SpeakerRow, PersonRow, Settings, Names, NameDialog, JoinDialog, LineDialog, CountDialog, PeopleDialog, SettingsDialog, SetupDialog } from "dialogs.slint";
+import { Dialog, SpeakerRow, PersonRow, VoiceprintRow, DeviceRow, Settings, Names, NameDialog, JoinDialog, LineDialog, CountDialog, PeopleDialog, PersonDialog, MicrophoneDialog, DevicesDialog, SettingsDialog, SetupDialog } from "dialogs.slint";
 import { LiveView, LiveState, Line } from "live.slint";
 
-export { Dialog, SpeakerRow, PersonRow, Settings, Names, LiveState, Line }
+export { Dialog, SpeakerRow, PersonRow, VoiceprintRow, DeviceRow, Settings, Names, LiveState, Line }
 
 export struct SessionRow {
     title: string,
@@ -57,7 +57,19 @@ export component AppWindow inherits Window {
     in-out property <int> person: -1;
     in-out property <Settings> settings;
     in property <[string]> models;
+    in property <[string]> refine-models;
+    in property <int> refine-index;
     in property <string> saved-in;
+    in-out property <string> profile;
+    in property <[VoiceprintRow]> voiceprints;
+    in property <string> people-notice;
+    // learning a voice from the microphone
+    in property <bool> listening;
+    in property <int> listen-seconds;
+    in property <float> listen-share;
+    in property <float> listen-level;
+    in property <[DeviceRow]> devices;
+    in property <bool> searching-devices;
     in property <int> cores;
     in property <string> recommended;
     in property <[string]> setup-sizes;
@@ -124,7 +136,19 @@ export component AppWindow inherits Window {
     callback merge-people(keep: int, drop: int);
     callback set-consent(id: int, given: bool);
     callback delete-person(id: int);
-    callback learn-from-file(name: string, consent: bool);
+    callback add-person(name: string, consent: bool);
+    callback learn-from-file(name: string);
+    callback open-microphone();
+    callback listen();
+    callback stop-listening();
+    callback open-person();
+    callback save-notes(id: int, notes: string);
+    callback forget-voiceprint(id: int);
+    callback import-people();
+    callback export-people(name: string);
+    callback check-devices();
+    callback stop-checking();
+    callback use-device(device: int);
     callback open-settings();
     callback browse-sessions();
     callback save-settings();
@@ -344,6 +368,9 @@ export component AppWindow inherits Window {
                 }
                 refresh => {
                     root.refresh-devices();
+                }
+                check => {
+                    root.check-devices();
                 }
                 changed-source => {
                     root.changed-source();
@@ -719,6 +746,7 @@ export component AppWindow inherits Window {
         names: root.people-names;
         may-learn: root.may-learn && root.missing == "";
         busy: root.running;
+        notice: root.people-notice;
         current <=> root.person;
         close => {
             root.dialog = Dialog.none;
@@ -735,8 +763,70 @@ export component AppWindow inherits Window {
         delete(id) => {
             root.delete-person(id);
         }
-        learn(name, consent) => {
-            root.learn-from-file(name, consent);
+        add(name, consent) => {
+            root.add-person(name, consent);
+        }
+        learn(name) => {
+            root.learn-from-file(name);
+        }
+        listen => {
+            root.open-microphone();
+        }
+        details => {
+            root.open-person();
+        }
+        import => {
+            root.import-people();
+        }
+        export(name) => {
+            root.export-people(name);
+        }
+    }
+    if root.dialog == Dialog.person && root.person >= 0 && root.person < root.people.length: PersonDialog {
+        width: root.width;
+        height: root.height;
+        error: root.dialog-error;
+        person: root.people[root.person];
+        voiceprints: root.voiceprints;
+        close => {
+            root.dialog = Dialog.people;
+        }
+        save(notes) => {
+            root.save-notes(root.people[root.person].id, notes);
+        }
+        forget(id) => {
+            root.forget-voiceprint(id);
+        }
+    }
+    if root.dialog == Dialog.microphone && root.person >= 0 && root.person < root.people.length: MicrophoneDialog {
+        width: root.width;
+        height: root.height;
+        error: root.dialog-error;
+        person: root.people[root.person].name;
+        microphones: root.microphones;
+        microphone <=> root.microphone;
+        listening: root.listening;
+        seconds: root.listen-seconds;
+        share: root.listen-share;
+        level: root.listen-level;
+        listen => {
+            root.listen();
+        }
+        close => {
+            root.stop-listening();
+            root.dialog = Dialog.people;
+        }
+    }
+    if root.dialog == Dialog.devices: DevicesDialog {
+        width: root.width;
+        height: root.height;
+        devices: root.devices;
+        searching: root.searching-devices;
+        use(device) => {
+            root.use-device(device);
+        }
+        close => {
+            root.stop-checking();
         }
     }
     if root.dialog == Dialog.settings: SettingsDialog {
@@ -745,6 +835,8 @@ export component AppWindow inherits Window {
         error: root.dialog-error;
         settings <=> root.settings;
         models: root.models;
+        refine-models: root.refine-models;
+        refine-index: root.refine-index;
         saved-in: root.saved-in;
         close => {
             root.dialog = Dialog.none;
@@ -761,6 +853,7 @@ export component AppWindow inherits Window {
         height: root.height;
         error: root.dialog-error;
         settings <=> root.settings;
+        profile <=> root.profile;
         cores: root.cores;
         recommended: root.recommended;
         sizes: root.setup-sizes;

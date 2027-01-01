@@ -14,6 +14,9 @@ version=$(packaging/version.sh)
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export GGML_NATIVE=OFF CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/portable}"
 cargo build --release --locked --features gui --bin tx
+# Records single applications
+helper=../helpers/macos-audiotap
+$helper/build.sh
 python3 packaging/licenses.py target/package/THIRD-PARTY.txt
 
 app=target/package/Transcribe.app
@@ -22,10 +25,16 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$CARGO_TARGET_DIR/release/tx" "$app/Contents/MacOS/Transcribe"
 # The same program for the command line. It tells by its name what it is to be.
 ln -s Transcribe "$app/Contents/MacOS/tx"
+cp "$helper/.build/apple/Products/Release/transcribe-audiotap" "$app/Contents/MacOS/"
 cp assets/transcribe.icns target/package/THIRD-PARTY.txt ../LICENSE "$app/Contents/Resources/"
 sed -e "s/@SHORT@/${version%%+*}/" -e "s/@MACOS@/$MACOSX_DEPLOYMENT_TARGET/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 
-sign() { codesign --force --options runtime --entitlements packaging/macos/entitlements.plist "$@" "$app"; }
+# What is inside comes first
+sign() {
+    for part in "$app/Contents/MacOS/transcribe-audiotap" "$app"; do
+        codesign --force --options runtime --entitlements packaging/macos/entitlements.plist "$@" "$part"
+    done
+}
 if [ -n "${MACOS_CERT_P12:-}" ]; then
     keychain=$PWD/target/package/build.keychain
     certificate=target/package/certificate.p12

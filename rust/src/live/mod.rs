@@ -9,6 +9,7 @@ mod echo;
 pub mod pulse;
 mod recorder;
 mod streamer;
+mod tap;
 mod tracker;
 
 use std::path::{Path, PathBuf};
@@ -154,12 +155,18 @@ pub fn run(plan: &Plan, config: &Config, control: &Control, inbox: Inbox, mut re
     report(Event::Running(dir.clone()));
 
     let mut mixer = (plan.sources.len() > 1 && session.channels.len() == 1).then(|| MixDown::new(plan.sources.len()));
+    // A file played as fast as possible is there at once: a second of it at a time
+    let fast = plan.sources.iter().any(|s| matches!(s.1, Source::File { fast: true, .. }));
+    let at_once = if fast { 10 } else { usize::MAX };
     let mut running = plan.sources.len();
     let mut problems = Vec::new();
     while running > 0 {
         let stopping = control.is_stopped();
         if stopping {
             captures.clear();
+            if fast {
+                break;
+            }
         }
         let first = match inbox.recv_timeout(Duration::from_millis(if stopping { 0 } else { 100 })) {
             Ok(message) => message,
@@ -167,7 +174,7 @@ pub fn run(plan: &Plan, config: &Config, control: &Control, inbox: Inbox, mut re
             Err(_) => break,
         };
         // All that has come meanwhile, so that a slow computer does not fall behind
-        for message in std::iter::once(first).chain(inbox.try_iter()) {
+        for message in std::iter::once(first).chain(inbox.try_iter()).take(at_once) {
             match message {
                 Message::Sound(i, Sound::Samples(samples)) => match &mut mixer {
                     Some(mixer) => session.hear(0, &mixer.push(i, &samples), &mut report)?,

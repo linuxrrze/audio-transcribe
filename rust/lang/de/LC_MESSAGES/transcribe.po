@@ -177,9 +177,6 @@ msgstr "Person löschen"
 msgid "Name of someone new"
 msgstr "Name einer neuen Person"
 
-msgid "The recording must have only this person speaking, for 3 seconds or more."
-msgstr "In der Aufnahme darf nur diese Person sprechen, mindestens 3 Sekunden lang."
-
 msgid "Learning voices needs the models, and voiceprints turned on in the settings."
 msgstr "Um Stimmen zu lernen, müssen die Modelle vorhanden und Stimmabdrücke in den Einstellungen eingeschaltet sein."
 
@@ -294,14 +291,14 @@ msgstr "für diesen Computer empfohlen ({} Prozessorkerne)"
 msgid "Everything runs on this computer. Choose a model for speech recognition; all of this can be changed later in the settings."
 msgstr "Alles läuft auf diesem Computer. Wählen Sie ein Modell für die Spracherkennung; alles lässt sich später in den Einstellungen ändern."
 
-msgid "Fast: base"
-msgstr "Schnell: base"
+msgid "Fast: base, and small after a recording"
+msgstr "Schnell: base, nach einer Aufnahme small"
 
 msgid "Balanced: small"
 msgstr "Ausgewogen: small"
 
-msgid "Accurate, but slow without a graphics card: large-v3-turbo"
-msgstr "Genau, aber ohne Grafikkarte langsam: large-v3-turbo"
+msgid "Accurate: small, and large-v3-turbo after a recording (slow without a graphics card)"
+msgstr "Genau: small, nach einer Aufnahme large-v3-turbo (langsam ohne Grafikkarte)"
 
 msgid "Spoken languages"
 msgstr "Gesprochene Sprachen"
@@ -414,3 +411,117 @@ msgstr "Übliche Ausgabe"
 
 msgid "Application: {}"
 msgstr "Anwendung: {}"
+
+msgid "Learn from the microphone…"
+msgstr "Vom Mikrofon lernen…"
+
+msgid "Notes, voiceprints…"
+msgstr "Notizen, Stimmabdrücke…"
+
+msgid "Add"
+msgstr "Hinzufügen"
+
+msgid "A voice is learnt from 3 seconds or more in which only this person speaks."
+msgstr "Eine Stimme wird aus mindestens 3 Sekunden gelernt, in denen nur diese Person spricht."
+
+msgid "Import…"
+msgstr "Importieren…"
+
+msgid "Export this person…"
+msgstr "Diese Person exportieren…"
+
+msgid "Export all…"
+msgstr "Alle exportieren…"
+
+msgid "Notes"
+msgstr "Notizen"
+
+msgid "No voiceprints yet."
+msgstr "Noch keine Stimmabdrücke."
+
+msgid "other model, not used"
+msgstr "anderes Modell, ungenutzt"
+
+msgid "telephone"
+msgstr "Telefon"
+
+msgid "Delete"
+msgstr "Löschen"
+
+msgid "The voice of {}"
+msgstr "Die Stimme von {}"
+
+msgid "Only {} should speak, as usual, for {} seconds: about the weather, or read something aloud."
+msgstr "Nur {} sollte sprechen, wie gewohnt, {} Sekunden lang: über das Wetter, oder etwas vorlesen."
+
+msgid "Recording, {} seconds left"
+msgstr "Aufnahme, noch {} Sekunden"
+
+msgid "Check devices"
+msgstr "Geräte prüfen"
+
+msgid "Check devices…"
+msgstr "Geräte prüfen…"
+
+msgid "Speak, and play something or let somebody in the call speak: the devices that move are the right ones."
+msgstr "Sprechen Sie, und spielen Sie etwas ab oder lassen Sie jemanden im Anruf sprechen: Die Geräte mit Ausschlag sind die richtigen."
+
+msgid "Opening the devices…"
+msgstr "Geräte werden geöffnet…"
+
+msgid "There are no sound devices."
+msgstr "Es gibt keine Audiogeräte."
+
+msgid "Application"
+msgstr "Anwendung"
+
+msgid "playing"
+msgstr "spielt gerade"
+
+msgid "usual"
+msgstr "Standard"
+
+msgid "nothing comes"
+msgstr "nichts zu hören"
+
+msgid "Use"
+msgstr "Verwenden"
+
+msgid "Live"
+msgstr "Live"
+
+msgid "Transcribe the recording once more at the end (recommended)"
+msgstr "Aufnahme am Ende noch einmal transkribieren (empfohlen)"
+
+msgid "Whisper model for that"
+msgstr "Whisper-Modell dafür"
+
+msgid "New text every"
+msgstr "Neuer Text alle"
+
+msgid "Pause that ends a sentence"
+msgstr "Pause, die einen Satz beendet"
+
+msgid "Longest piece without a pause"
+msgstr "Längstes Stück ohne Pause"
+
+msgid "Same voice from similarity, live"
+msgstr "Live gleiche Stimme ab Ähnlichkeit"
+
+msgid "– by telephone"
+msgstr "– am Telefon"
+
+msgid "Encrypt new voiceprints (key in the system's keyring)"
+msgstr "Neue Stimmabdrücke verschlüsseln (Schlüssel im Schlüsselbund)"
+
+msgid "The same as live"
+msgstr "Dasselbe wie live"
+
+msgid "{} voiceprints written. The file is not encrypted: keep it safe."
+msgstr "{} Stimmabdrücke geschrieben. Die Datei ist nicht verschlüsselt: gut aufbewahren."
+
+msgid "{} people, {} new voiceprints"
+msgstr "{} Personen, {} neue Stimmabdrücke"
+
+msgid "{}: {} new voiceprints"
+msgstr "{}: {} neue Stimmabdrücke"

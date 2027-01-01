@@ -2,11 +2,13 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
-use transcribe::config::Config;
+use anyhow::{ensure, Context, Result};
 use transcribe::export::{clock, Format};
-use transcribe::live::capture::{self, Kind, Source};
+use transcribe::live::capture::{self, Kind, Meter, Reading, Source};
 use transcribe::live::{self, Control, Event, Plan, MICROPHONE, SYSTEM};
 use transcribe::model::{Segment, Speaker, Transcript};
 use transcribe::{models, store};
@@ -14,7 +16,7 @@ use transcribe::{models, store};
 #[derive(clap::Args)]
 pub struct LiveArgs {
     /// What to record: the microphone, what the computer plays, or both (calls)
-    #[arg(short = 'S', long, value_enum, default_value = "mic")]
+    #[arg(short, long, value_enum, default_value = "mic")]
     source: What,
     /// Microphone (see `tx devices`)
     #[arg(short, long)]
@@ -28,18 +30,8 @@ pub struct LiveArgs {
     /// Name of the session
     #[arg(long, default_value = "live")]
     name: String,
-    /// Whisper model, such as small or large-v3-turbo
-    #[arg(short, long)]
-    model: Option<String>,
-    /// Languages that may occur, separated by commas
-    #[arg(short, long, value_delimiter = ',')]
-    lang: Option<Vec<String>>,
-    /// Number of speakers, if known
-    #[arg(short, long, value_parser = clap::value_parser!(u8).range(1..))]
-    speakers: Option<u8>,
-    /// auto, cpu or gpu
-    #[arg(long)]
-    device: Option<String>,
+    #[command(flatten)]
+    choices: crate::Choices,
     /// Do not tell speakers apart
     #[arg(long)]
     no_diarize: bool,
@@ -54,6 +46,9 @@ pub struct LiveArgs {
     /// Play a file instead of recording, to try it out
     #[arg(long)]
     file: Option<PathBuf>,
+    /// Play the file as fast as possible
+    #[arg(long, requires = "file")]
+    fast: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -64,21 +59,18 @@ enum What {
 }
 
 pub fn run(args: LiveArgs) -> Result<()> {
-    let mut config = Config::load()?;
-    config.asr.model = args.model.unwrap_or(config.asr.model);
-    config.asr.languages = args.lang.unwrap_or(config.asr.languages);
-    config.asr.device = args.device.unwrap_or(config.asr.device);
+    let (mut config, speakers) = args.choices.config()?;
     config.live.refine &= !args.no_refine;
     crate::download(&models::missing(&config, !args.no_diarize)?)?;
     let microphone = (MICROPHONE.to_string(), Source::Microphone(args.input));
     let system = (SYSTEM.to_string(), Source::output(args.output));
     let sources = match (args.file, args.source) {
-        (Some(file), _) => vec![("file".into(), Source::File(file))],
+        (Some(path), _) => vec![("file".into(), Source::File { path, fast: args.fast })],
         (None, What::Mic) => vec![microphone],
         (None, What::System) => vec![system],
         (None, What::Both) => vec![microphone, system],
     };
-    let plan = Plan { sources, mix: args.mix, title: args.name, speakers: args.speakers.map(usize::from), diarize: !args.no_diarize };
+    let plan = Plan { sources, mix: args.mix, title: args.name, speakers, diarize: !args.no_diarize };
     let (control, inbox) = Control::new();
     let on_signal = control.clone();
     ctrlc::set_handler(move || if on_signal.is_stopped() { on_signal.cancel() } else { on_signal.stop() }).context("Ctrl+C")?;
@@ -123,11 +115,11 @@ impl View {
             }
         }
         if self.terminal {
-            let meters: Vec<String> = self.levels.iter().map(|l| "▁▂▃▄▅▆▇█".chars().nth(((l + 60.0) / 60.0 * 7.99) as usize).unwrap_or('█').to_string()).collect();
+            let meters: String = self.levels.iter().map(|l| small_meter(*l)).collect();
             let partial = self.partial.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" | ");
             // The end of it, on one line
             let skip = partial.chars().count().saturating_sub(70);
-            eprint!("\r\x1b[K{} {}", meters.join(""), partial.chars().skip(skip).collect::<String>());
+            eprint!("\r\x1b[K{} {}", meters, partial.chars().skip(skip).collect::<String>());
             let _ = std::io::stderr().flush();
         }
     }
@@ -150,6 +142,75 @@ impl View {
             eprint!("\r\x1b[K");
         }
     }
+}
+
+/// A level from -60 to 0 dB as one character.
+pub fn small_meter(level: f32) -> char {
+    "▁▂▃▄▅▆▇█".chars().nth(((level + 60.0) / 60.0 * 7.99) as usize).unwrap_or('█')
+}
+
+#[derive(clap::Args)]
+pub struct LevelsArgs {
+    /// Only this microphone; may be repeated
+    #[arg(short, long)]
+    input: Vec<String>,
+    /// Only this output device or app:<name or process id>; may be repeated
+    #[arg(long)]
+    output: Vec<String>,
+    /// Stop after this many seconds instead of with Ctrl+C
+    #[arg(long)]
+    seconds: Option<f64>,
+}
+
+pub fn levels(args: LevelsArgs) -> Result<()> {
+    const WIDTH: usize = 30;
+    let all = args.input.is_empty() && args.output.is_empty();
+    let rows: Vec<(String, Source)> = if all {
+        let of = |d: capture::Device| {
+            let source = if d.kind == Kind::Microphone { Source::Microphone(Some(d.id)) } else { Source::output(Some(d.id)) };
+            let kind = match d.kind {
+                Kind::Microphone => "in ",
+                Kind::Output => "out",
+                Kind::App => "app",
+            };
+            (format!("{kind} {}{}", d.name, if d.active { " *" } else { "" }), source)
+        };
+        capture::devices().into_iter().map(of).collect()
+    } else {
+        let inputs = args.input.into_iter().map(|d| (format!("in  {d}"), Source::Microphone(Some(d))));
+        inputs.chain(args.output.into_iter().map(|d| (format!("out {d}"), Source::output(Some(d))))).collect()
+    };
+    ensure!(!rows.is_empty(), "There are no sound devices");
+    let (names, sources): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let on_signal = stopped.clone();
+    ctrlc::set_handler(move || on_signal.store(true, Ordering::SeqCst)).context("Ctrl+C")?;
+    let mut meter = Meter::start(&sources);
+    let (terminal, start) = (std::io::stdout().is_terminal(), Instant::now());
+    println!("in: microphones (--input), out: what outputs play, app: applications (--output); * usual device, or playing");
+    let print = |readings: &[Reading]| {
+        for (name, r) in names.iter().zip(readings) {
+            let filled = ((r.level + 60.0) / 60.0 * WIDTH as f32).round() as usize;
+            let state = match &r.problem {
+                Some(problem) => problem.lines().next().unwrap_or_default().to_string(),
+                None if !r.receiving() => "nothing comes".into(),
+                None => format!("{:4.0} dB, at most {:4.0}", r.level, r.most),
+            };
+            let name: String = name.chars().take(44).collect();
+            println!("{}{name:44} {}{} {state}", if terminal { "\x1b[K" } else { "" }, "▮".repeat(filled), "▯".repeat(WIDTH - filled));
+        }
+    };
+    while !stopped.load(Ordering::SeqCst) && args.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s) {
+        std::thread::sleep(Duration::from_millis(100));
+        let readings = meter.read();
+        if terminal {
+            print(readings);
+            print!("\x1b[{}A", names.len());
+            std::io::stdout().flush()?;
+        }
+    }
+    print(meter.read()); // also for a file or another program, once
+    Ok(())
 }
 
 pub fn devices() -> Result<()> {

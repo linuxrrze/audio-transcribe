@@ -22,7 +22,7 @@ shown=$("$window" --smoke-test 2>&1) || fail "the window: $shown"
 case $shown in *"smoke test ok"*) echo "window ok" ;; *) fail "the window: $shown" ;; esac
 
 log=$(mktemp)
-text=$("$tx" transcribe -m tiny -l en --no-save-session "$recording" 2> "$log") || fail "transcribing: $(tail -n 5 "$log")"
+text=$("$tx" transcribe -m tiny -l en --no-session "$recording" 2> "$log") || fail "transcribing: $(tail -n 5 "$log")"
 rm "$log"
 echo "$text"
 for word in "$@"; do

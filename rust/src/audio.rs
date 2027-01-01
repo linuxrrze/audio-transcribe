@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -25,8 +26,36 @@ static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
     codecs
 });
 
-/// A file's first audio track as 16 kHz mono.
+/// A file's first audio track as 16 kHz mono. What cannot be read here (AMR, WMA, Opus with
+/// more than two channels) is left to the program ffmpeg, if it is installed.
 pub fn load(path: &Path) -> Result<Vec<f32>> {
+    decode(path).or_else(|problem| {
+        if !path.is_file() {
+            return Err(problem);
+        }
+        match ffmpeg(path) {
+            Ok(Some(samples)) => Ok(samples),
+            Ok(None) => Err(problem),
+            Err(_) => Err(problem.context("This file cannot be read without the program ffmpeg, which is not installed")),
+        }
+    })
+}
+
+/// None if it cannot read the file, either; an error if there is no ffmpeg.
+fn ffmpeg(path: &Path) -> std::io::Result<Option<Vec<f32>>> {
+    let mut command = Command::new("ffmpeg");
+    // Nothing but this file: some formats are lists of other addresses
+    command.args(["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i"]).arg(std::path::absolute(path)?);
+    command.args(["-map", "0:a:0", "-f", "f32le", "-ac", "1", "-ar"]).arg(SAMPLE_RATE.to_string()).arg("pipe:1");
+    // No console window on Windows
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let out = command.stdin(Stdio::null()).stderr(Stdio::null()).output()?;
+    let samples: Vec<f32> = out.stdout.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    Ok((out.status.success() && !samples.is_empty()).then_some(samples))
+}
+
+fn decode(path: &Path) -> Result<Vec<f32>> {
     let name = path.display();
     let file = File::open(path).with_context(|| format!("{name}"))?;
     let mut hint = Hint::new();
@@ -150,6 +179,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.mp3");
         std::fs::write(&path, "not audio").unwrap();
-        assert!(load(&path).unwrap_err().to_string().contains("notes.mp3"));
+        assert!(format!("{:#}", load(&path).unwrap_err()).contains("notes.mp3"));
+        assert!(load(&dir.path().join("nothing.mp3")).unwrap_err().to_string().contains("nothing.mp3"));
     }
 }

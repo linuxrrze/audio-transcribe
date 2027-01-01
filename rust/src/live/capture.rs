@@ -2,7 +2,8 @@
 //!
 //! - Linux: `parec` records the microphone, what an output plays, or a single application
 //!   (PulseAudio and PipeWire). Without it there is only the microphone, by ALSA.
-//! - Windows and macOS: cpal records microphones, and outputs as well.
+//! - Windows and macOS: cpal records microphones, and outputs as well; on macOS a helper
+//!   program (`tap.rs`) records single applications.
 
 use std::collections::VecDeque;
 use std::io::Read;
@@ -19,7 +20,7 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{Fft, FixedSync, Resampler};
 
-use super::pulse;
+use super::{pulse, tap};
 use crate::{audio, SAMPLE_RATE};
 
 /// A tenth of a second
@@ -33,8 +34,8 @@ pub enum Source {
     Output(Option<String>),
     /// What one application plays (name or process id)
     App(String),
-    /// A file at the speed of a recording, for trying things out
-    File(PathBuf),
+    /// A file, for trying things out: at the speed of a recording, or as fast as possible
+    File { path: PathBuf, fast: bool },
 }
 
 /// `app:<name or process id>` stands for an application instead of an output device.
@@ -56,7 +57,7 @@ impl std::fmt::Display for Source {
             Self::Microphone(d) => write!(f, "mic:{}", device(d)),
             Self::Output(d) => write!(f, "system:{}", device(d)),
             Self::App(app) => write!(f, "{APP}{app}"),
-            Self::File(path) => write!(f, "{}", path.display()),
+            Self::File { path, .. } => write!(f, "{}", path.display()),
         }
     }
 }
@@ -93,14 +94,17 @@ impl Capture {
         let send: Send2 = Box::new(send);
         let pulse = cfg!(target_os = "linux") && pulse::available();
         match source {
-            Source::File(path) => capture.play(audio::load(path)?, send),
+            Source::File { path, fast } => capture.play(audio::load(path)?, *fast, send),
             Source::Microphone(device) if pulse => capture.parec(pulse::device(device.as_deref().unwrap_or("@DEFAULT_SOURCE@")), send)?,
             Source::Output(device) if pulse => capture.parec(pulse::device(&device.as_ref().map_or("@DEFAULT_MONITOR@".into(), |d| pulse::monitor(d))), send)?,
-            Source::App(app) if pulse => {
-                ensure!(!app.is_empty(), "Which application? app:<name or process id>");
-                capture.application(app.clone(), send);
+            Source::App(app) if app.is_empty() => bail!("Which application? app:<name or process id>"),
+            Source::App(app) if pulse => capture.application(app.clone(), parecs, send),
+            Source::App(app) if cfg!(target_os = "macos") => {
+                ensure!(tap::available(), tap::MISSING);
+                capture.application(app.clone(), tap::commands, send);
             }
-            Source::App(_) => bail!("A single application can only be recorded on Linux so far, with pactl and parec (pulseaudio-utils)"),
+            Source::App(_) if cfg!(windows) => bail!("A single application cannot be recorded on Windows yet; record the whole output"),
+            Source::App(_) => bail!("Recording an application needs pactl and parec (pulseaudio-utils)"),
             Source::Output(_) if cfg!(target_os = "linux") => bail!("Recording what the computer plays needs pactl and parec (pulseaudio-utils; PipeWire has the server for it)"),
             Source::Microphone(device) => {
                 let device = find(device.as_deref(), true)?;
@@ -128,12 +132,14 @@ impl Capture {
         Ok(capture)
     }
 
-    fn play(&self, audio: Vec<f32>, mut send: Send2) {
+    fn play(&self, audio: Vec<f32>, fast: bool, mut send: Send2) {
         let stopped = self.stopped.clone();
         std::thread::spawn(move || {
             let start = Instant::now();
             for (i, part) in audio.chunks(FRAME).enumerate() {
-                std::thread::sleep((start + Duration::from_millis(100 * (i as u64 + 1))).saturating_duration_since(Instant::now()));
+                if !fast {
+                    std::thread::sleep((start + Duration::from_millis(100 * (i as u64 + 1))).saturating_duration_since(Instant::now()));
+                }
                 if stopped.load(Ordering::SeqCst) || !send(Sound::Samples(part.to_vec())) {
                     return;
                 }
@@ -143,7 +149,7 @@ impl Capture {
     }
 
     fn parec(&self, what: String, send: Send2) -> Result<()> {
-        record(&what, &self.stopped, &self.processes, send)
+        record(parec(&what), &self.stopped, &self.processes, send)
     }
 
     /// Sends what is waiting, ten times a second, and silence if nothing is.
@@ -165,7 +171,8 @@ impl Capture {
     }
 
     /// The application may not play yet, pause, or start again: looks for it every second.
-    fn application(&self, app: String, send: Send2) {
+    /// `commands` has what records it now, by stream.
+    fn application(&self, app: String, commands: fn(&str) -> Vec<(String, Command)>, send: Send2) {
         let mixer: Arc<Mutex<Mixed>> = Arc::default();
         self.pace(mixer.clone(), Arc::default(), send);
         let (stopped, processes) = (self.stopped.clone(), self.processes.clone());
@@ -174,8 +181,7 @@ impl Capture {
             while !stopped.load(Ordering::SeqCst) {
                 lock(&processes).retain_mut(|p| !matches!(p.try_wait(), Ok(Some(_))));
                 retry.retain(|r| r.1 > Instant::now());
-                for stream in pulse::streams_of(&app, &pulse::streams()) {
-                    let key = stream.index.to_string();
+                for (key, command) in commands(&app) {
                     if retry.iter().any(|r| r.0 == key) || lock(&mixer).iter().any(|m| m.0 == key) {
                         continue;
                     }
@@ -190,7 +196,7 @@ impl Capture {
                         }
                         true
                     };
-                    if record(&format!("--monitor-stream={key}"), &stopped, &processes, Box::new(receive)).is_err() {
+                    if record(command, &stopped, &processes, Box::new(receive)).is_err() {
                         lock(&mixer).retain(|m| m.0 != key);
                     }
                     // Not again at once if it ends: it may be gone in a moment
@@ -210,15 +216,25 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Runs parec; `what` is its argument for what to record.
-fn record(what: &str, stopped: &Arc<AtomicBool>, processes: &Mutex<Vec<Child>>, mut send: Send2) -> Result<()> {
+/// `what` is parec's argument for what to record.
+fn parec(what: &str) -> Command {
     let mut command = Command::new("parec");
     command.args([what, "--format=float32le", "--channels=1", "--raw", "--latency-msec=100"]).arg(format!("--rate={SAMPLE_RATE}"));
+    command
+}
+
+fn parecs(app: &str) -> Vec<(String, Command)> {
+    pulse::streams_of(app, &pulse::streams()).iter().map(|s| (s.index.to_string(), parec(&format!("--monitor-stream={}", s.index)))).collect()
+}
+
+/// Runs a program that writes what it records to its output: 16 kHz mono, as floats.
+fn record(mut command: Command, stopped: &Arc<AtomicBool>, processes: &Mutex<Vec<Child>>, mut send: Send2) -> Result<()> {
+    let program = command.get_program().to_string_lossy().into_owned();
     // Ctrl+C is for this program, which then stops the recording
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("parec")?;
-    let (mut out, mut errors) = (child.stdout.take().context("parec")?, child.stderr.take().context("parec")?);
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().with_context(|| program.clone())?;
+    let (mut out, mut errors) = (child.stdout.take().context("no output")?, child.stderr.take().context("no output")?);
     {
         let mut processes = lock(processes);
         if stopped.load(Ordering::SeqCst) {
@@ -468,7 +484,32 @@ pub fn devices() -> Vec<Device> {
     if !cfg!(target_os = "linux") {
         found.extend(of(Kind::Output, host.output_devices().map(Iterator::collect).unwrap_or_default(), host.default_output_device()));
     }
+    if cfg!(target_os = "macos") {
+        found.extend(tap::devices());
+    }
     found
+}
+
+/// Records for some seconds. `heard` gets the share that is done and how loud it is; its error
+/// cancels.
+pub fn record_for(source: &Source, seconds: f64, mut heard: impl FnMut(f64, f32) -> Result<()>) -> Result<Vec<f32>> {
+    let (send, sounds) = channel();
+    let _capture = Capture::start(source, move |sound| send.send(sound).is_ok())?;
+    let most = (seconds * SAMPLE_RATE as f64) as usize;
+    let mut all = Vec::with_capacity(most);
+    while all.len() < most {
+        match sounds.recv_timeout(Duration::from_secs(5)) {
+            Ok(Sound::Samples(samples)) => {
+                all.extend_from_slice(&samples);
+                heard((all.len() as f64 / most as f64).min(1.0), level(&samples))?;
+            }
+            Ok(Sound::Ended(None)) => break,
+            Ok(Sound::Ended(Some(problem))) => bail!(problem),
+            Err(_) => bail!("No sound comes from {source}"),
+        }
+    }
+    all.truncate(most);
+    Ok(all)
 }
 
 /// How loud it is in dB, from -60 (nothing) to 0.
@@ -477,39 +518,67 @@ pub fn level(samples: &[f32]) -> f32 {
     (10.0 * power.max(1e-12).log10()).clamp(-60.0, 0.0)
 }
 
+/// How loud a source was last.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    /// In dB, from -60 to 0
+    pub level: f32,
+    /// The loudest so far
+    pub most: f32,
+    /// When something came last
+    heard: Option<Instant>,
+    /// Why nothing comes
+    pub problem: Option<String>,
+}
+
+impl Reading {
+    fn new(problem: Option<String>) -> Self {
+        Self { level: -60.0, most: -60.0, heard: None, problem }
+    }
+
+    /// Whether anything comes at all, be it silence.
+    pub fn receiving(&self) -> bool {
+        self.problem.is_none() && self.heard.is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+    }
+
+    fn hear(&mut self, sound: Sound) {
+        match sound {
+            Sound::Samples(samples) => {
+                self.level = level(&samples);
+                self.most = self.most.max(self.level);
+                self.heard = Some(Instant::now());
+            }
+            Sound::Ended(reason) => *self = Self { most: self.most, ..Self::new(Some(reason.unwrap_or_default())) },
+        }
+    }
+}
+
 /// Shows how loud sources are without recording them.
 pub struct Meter {
-    /// The last level, or why there is none
-    levels: Vec<std::result::Result<f32, String>>,
+    readings: Vec<Reading>,
     heard: Receiver<(usize, Sound)>,
     _captures: Vec<Capture>,
 }
 
 impl Meter {
+    /// A source that cannot be used only has a problem; the others go on.
     pub fn start(sources: &[Source]) -> Self {
         let (send, heard) = channel();
-        let (mut levels, mut captures) = (Vec::new(), Vec::new());
+        let (mut readings, mut captures) = (Vec::new(), Vec::new());
         for (i, source) in sources.iter().enumerate() {
             let send = send.clone();
-            match Capture::start(source, move |sound| send.send((i, sound)).is_ok()) {
-                Ok(capture) => {
-                    captures.push(capture);
-                    levels.push(Ok(-60.0));
-                }
-                Err(e) => levels.push(Err(format!("{e:#}"))),
-            }
+            let started = Capture::start(source, move |sound| send.send((i, sound)).is_ok());
+            readings.push(Reading::new(started.as_ref().err().map(|e| format!("{e:#}"))));
+            captures.extend(started);
         }
-        Self { levels, heard, _captures: captures }
+        Self { readings, heard, _captures: captures }
     }
 
-    pub fn levels(&mut self) -> &[std::result::Result<f32, String>] {
+    pub fn read(&mut self) -> &[Reading] {
         for (i, sound) in self.heard.try_iter() {
-            self.levels[i] = match sound {
-                Sound::Samples(samples) => Ok(level(&samples)),
-                Sound::Ended(reason) => Err(reason.unwrap_or_default()),
-            };
+            self.readings[i].hear(sound);
         }
-        &self.levels
+        &self.readings
     }
 }
 
@@ -567,6 +636,33 @@ mod tests {
     fn levels_are_in_decibels() {
         assert_eq!((level(&[]), level(&[0.0; 10]), level(&[1.0; 10])), (-60.0, -60.0, 0.0));
         assert!((level(&[0.1, -0.1]) + 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_meter_knows_what_comes() {
+        let mut r = Reading::new(None);
+        assert!(!r.receiving());
+        r.hear(Sound::Samples(vec![1.0; 10]));
+        r.hear(Sound::Samples(vec![0.0; 10]));
+        assert!(r.receiving() && (r.level, r.most) == (-60.0, 0.0));
+        r.hear(Sound::Ended(Some("gone".into())));
+        assert!(!r.receiving() && r.problem.as_deref() == Some("gone") && r.most == 0.0);
+    }
+
+    #[test]
+    fn a_part_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.flac");
+        audio::save_flac(&path, &[0.5; 2 * SAMPLE_RATE]).unwrap();
+        let source = Source::File { path, fast: true };
+        let mut last = 0.0;
+        let heard = record_for(&source, 1.5, |share, _| {
+            last = share;
+            Ok(())
+        });
+        assert_eq!((heard.unwrap().len(), last), (3 * SAMPLE_RATE / 2, 1.0));
+        assert_eq!(record_for(&source, 9.0, |_, _| Ok(())).unwrap().len(), 2 * SAMPLE_RATE); // all there is
+        assert!(record_for(&source, 1.0, |_, _| bail!("cancelled")).is_err());
     }
 
     #[test]

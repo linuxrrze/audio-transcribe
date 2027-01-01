@@ -7,6 +7,7 @@ pub mod audio;
 pub mod bandwidth;
 pub mod cluster;
 pub mod config;
+mod crypto;
 pub mod diarize;
 pub mod editing;
 pub mod export;
@@ -21,6 +22,7 @@ pub mod pipeline;
 #[cfg(feature = "gui")]
 pub mod player;
 pub mod resegment;
+pub mod setup;
 pub mod store;
 pub mod vad;
 pub mod vocabulary;
