@@ -182,6 +182,8 @@ class VoiceprintDB:
             )
 
     def merge_persons(self, keep_id: int, drop_id: int) -> None:
+        if keep_id == drop_id:  # would delete the person with all voiceprints
+            raise ValueError("Cannot merge a person into themselves")
         with self._conn:
             self._conn.execute(
                 "UPDATE voiceprint SET person_id = ? WHERE person_id = ?", (keep_id, drop_id)

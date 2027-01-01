@@ -760,43 +760,43 @@ msgstr "Person umbenennen."
 msgid "Move all voiceprints of DROP to KEEP and delete DROP."
 msgstr "Alle Stimmprofile von DROP zu KEEP verschieben und DROP löschen."
 
-#: src/transcribe/cli/speakers.py:113
+#: src/transcribe/cli/speakers.py:116
 msgid "Delete a person and all of their voiceprints."
 msgstr "Person und alle ihre Stimmprofile löschen."
 
-#: src/transcribe/cli/speakers.py:148
+#: src/transcribe/cli/speakers.py:151
 msgid "Enroll a voiceprint from a file or a microphone recording (single speaker!)."
 msgstr "Stimmprofil aus einer Datei oder Mikrofonaufnahme einlernen (nur ein Sprecher!)."
 
-#: src/transcribe/cli/speakers.py:181
+#: src/transcribe/cli/speakers.py:184
 msgid "Name a speaker in a session (and learn their voice for future sessions)."
 msgstr "Sprecher einer Sitzung benennen (und die Stimme für künftige Sitzungen lernen)."
 
-#: src/transcribe/cli/speakers.py:231
+#: src/transcribe/cli/speakers.py:234
 msgid "Speaker"
 msgstr "Sprecher"
 
-#: src/transcribe/cli/speakers.py:231
+#: src/transcribe/cli/speakers.py:234
 msgid "Label"
 msgstr "Bezeichnung"
 
-#: src/transcribe/cli/speakers.py:231
+#: src/transcribe/cli/speakers.py:234
 msgid "Suggestion"
 msgstr "Vorschlag"
 
-#: src/transcribe/cli/speakers.py:231
+#: src/transcribe/cli/speakers.py:234
 msgid "Score"
 msgstr "Wert"
 
-#: src/transcribe/cli/speakers.py:207
+#: src/transcribe/cli/speakers.py:210
 msgid "Re-identify a session's speakers against the current voiceprints."
 msgstr "Sprecher einer Sitzung erneut mit den aktuellen Stimmprofilen abgleichen."
 
-#: src/transcribe/cli/speakers.py:239
+#: src/transcribe/cli/speakers.py:242
 msgid "Export persons and voiceprints to JSON (unencrypted - keep the file safe!)."
 msgstr "Personen und Stimmprofile als JSON exportieren (unverschlüsselt - Datei sicher aufbewahren!)."
 
-#: src/transcribe/cli/speakers.py:252
+#: src/transcribe/cli/speakers.py:255
 msgid "Merge an export into the local voiceprint DB (persons matched by name)."
 msgstr "Einen Export in die lokale Stimmprofil-Datenbank übernehmen (Personen werden über den Namen zugeordnet)."
 
@@ -820,23 +820,23 @@ msgstr "{name} angelegt (ID {id})"
 msgid "Renamed {old} -> {new}"
 msgstr "Umbenannt: {old} -> {new}"
 
-#: src/transcribe/cli/speakers.py:109
+#: src/transcribe/cli/speakers.py:112
 msgid "Merged {drop} into {keep}"
 msgstr "{drop} mit {keep} zusammengeführt"
 
-#: src/transcribe/cli/speakers.py:124
+#: src/transcribe/cli/speakers.py:127
 msgid "Deleted {name}"
 msgstr "{name} gelöscht"
 
-#: src/transcribe/cli/speakers.py:176
+#: src/transcribe/cli/speakers.py:179
 msgid "Enrolled {name}: {added} new voiceprint(s) from {chunks} chunk(s)."
 msgstr "{name} eingelernt: {added} neue(s) Stimmprofil(e) aus {chunks} Abschnitt(en)."
 
-#: src/transcribe/cli/speakers.py:248
+#: src/transcribe/cli/speakers.py:251
 msgid "Exported {n} voiceprint(s) to {path}"
 msgstr "{n} Stimmprofil(e) exportiert nach {path}"
 
-#: src/transcribe/cli/speakers.py:260
+#: src/transcribe/cli/speakers.py:263
 msgid "Imported {n} voiceprint(s) for {persons} person(s)."
 msgstr "{n} Stimmprofil(e) für {persons} Person(en) importiert."
 
@@ -848,19 +848,19 @@ msgstr "Einwilligung widerrufen; Stimmprofile von {name} gelöscht."
 msgid "Consent recorded for {name}."
 msgstr "Einwilligung von {name} erfasst."
 
-#: src/transcribe/cli/speakers.py:122
+#: src/transcribe/cli/speakers.py:125
 msgid "Delete {name} and all voiceprints?"
 msgstr "{name} und alle Stimmprofile löschen?"
 
-#: src/transcribe/cli/speakers.py:164
+#: src/transcribe/cli/speakers.py:167
 msgid "Give exactly one of --file or --record."
 msgstr "Geben Sie genau eines von --file oder --record an."
 
-#: src/transcribe/cli/speakers.py:200
+#: src/transcribe/cli/speakers.py:203
 msgid "{speaker} is now {name}; {added} voiceprint(s) stored."
 msgstr "{speaker} heißt jetzt {name}; {added} Stimmprofil(e) gespeichert."
 
-#: src/transcribe/cli/speakers.py:203
+#: src/transcribe/cli/speakers.py:206
 msgid "{speaker} is now {name}."
 msgstr "{speaker} heißt jetzt {name}."
 
@@ -868,27 +868,27 @@ msgstr "{speaker} heißt jetzt {name}."
 msgid "Withdraw consent: deletes all voiceprints of the person."
 msgstr "Einwilligung widerrufen: löscht alle Stimmprofile der Person."
 
-#: src/transcribe/cli/speakers.py:134
+#: src/transcribe/cli/speakers.py:137
 msgid "Recording {seconds} s - please speak naturally..."
 msgstr "Aufnahme {seconds} s - bitte sprechen Sie ganz normal..."
 
-#: src/transcribe/cli/speakers.py:152
+#: src/transcribe/cli/speakers.py:155
 msgid "Audio of the person speaking alone."
 msgstr "Aufnahme, in der nur diese Person spricht."
 
-#: src/transcribe/cli/speakers.py:155
+#: src/transcribe/cli/speakers.py:158
 msgid "Record this many seconds from the microphone."
 msgstr "So viele Sekunden vom Mikrofon aufnehmen."
 
-#: src/transcribe/cli/speakers.py:184
+#: src/transcribe/cli/speakers.py:187
 msgid "Session speaker id, e.g. S2."
 msgstr "Sprecher-ID in der Sitzung, z. B. S2."
 
-#: src/transcribe/cli/speakers.py:188
+#: src/transcribe/cli/speakers.py:191
 msgid "Also store the voiceprint so the person is recognised next time."
 msgstr "Auch das Stimmprofil speichern, damit die Person beim nächsten Mal erkannt wird."
 
-#: src/transcribe/cli/speakers.py:242
+#: src/transcribe/cli/speakers.py:245
 msgid "Only these persons."
 msgstr "Nur diese Personen."
 

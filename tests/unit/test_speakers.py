@@ -41,6 +41,9 @@ def test_merge_persons_moves_voiceprints(db):
     db.merge_persons(a.id, b.id)
     assert [vp.person_id for vp in db.voiceprints("m")] == [a.id]
     assert db.find_person("B") is None
+    with pytest.raises(ValueError):  # must not delete the person
+        db.merge_persons(a.id, a.id)
+    assert len(db.voiceprints("m")) == 1
 
 
 def test_matcher_open_set(db):
