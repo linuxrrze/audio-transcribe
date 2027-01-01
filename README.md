@@ -248,7 +248,9 @@ The app follows the light or dark setting of the system.
   appears dimmed, finished lines get coloured speaker labels. Naming a speaker while
   recording applies at once; the voice is learned (with the consent checkbox ticked) when
   the session stops.
-- **Sessions:** click a timestamp to play from there; the playing line is highlighted.
+- **Sessions:** **Transcribe file…** turns an audio or video file into a new session, like
+  `tx transcribe` (model and languages from the settings, number of speakers optional; it
+  runs in the background and can be cancelled). Click a timestamp to play from there; the playing line is highlighted.
   Fix diarization by merging speakers, accept or decline suggestions, refine (optionally
   with a known speaker count), export. Correct single lines - see below.
 - **File → Settings:** engine and models, speakers, live mode, voiceprint thresholds,

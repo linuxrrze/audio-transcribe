@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSlider,
     QSpinBox,
@@ -31,7 +34,7 @@ from transcribe.core import registry
 from transcribe.core.config import Config
 from transcribe.export.base import fmt_clock
 from transcribe.gui.bridge import run_job
-from transcribe.gui.dialogs import NameSpeakerDialog
+from transcribe.gui.dialogs import NameSpeakerDialog, TranscribeFileDialog
 from transcribe.gui.live_tab import STAGES
 from transcribe.gui.speaker_panel import SpeakerPanel
 from transcribe.gui.transcript_view import TranscriptView
@@ -39,9 +42,18 @@ from transcribe.gui.widgets import heading, inset
 from transcribe.i18n import _, ngettext
 from transcribe.storage.transcript_model import Transcript
 
+# Formats people usually have; "All files" covers the rest (the decoder is FFmpeg)
+MEDIA = ("*.wav *.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wma *.amr *.aiff "
+         "*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.3gp")
+
 
 class _Progress(QObject):
     changed = Signal(str)
+    fraction = Signal(float)  # below 0: unknown
+
+
+class _Cancelled(Exception):
+    pass
 
 
 class _SessionDelegate(QStyledItemDelegate):
@@ -94,6 +106,16 @@ class SessionsTab(QWidget):
         self.list.currentItemChanged.connect(self._selected)
         refresh = QPushButton(_("Refresh"))
         refresh.clicked.connect(self.reload)
+        self.file_btn = QPushButton(_("Transcribe file…"))
+        self.file_btn.setToolTip(_("Transcribe an audio or video file into a new session"))
+        self.file_btn.clicked.connect(self._pick_file)
+        self.file_bar = QProgressBar()
+        self.file_bar.setTextVisible(False)
+        self.file_bar.setFixedHeight(6)
+        self.cancel_btn = QPushButton(_("Cancel"))
+        self.cancel_btn.clicked.connect(self.cancel_file)
+        self._cancel: threading.Event | None = None  # set while a file is transcribed
+        self._folder = str(Path.home())  # where the file dialog starts
         self.view = TranscriptView()
         self.view.editable = True
         self.view.setToolTip(_("Right-click a line (or selected lines) to change the "
@@ -130,6 +152,9 @@ class SessionsTab(QWidget):
         left = QVBoxLayout()
         left.addWidget(heading(_("Sessions")))
         left.addWidget(self.list, 1)
+        left.addWidget(self.file_bar)
+        left.addWidget(self.file_btn)
+        left.addWidget(self.cancel_btn)
         left.addWidget(refresh)
         left_w = QWidget()
         left_w.setLayout(left)
@@ -169,6 +194,7 @@ class SessionsTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 4)
         layout.addWidget(splitter)
+        self._show_file_job(False)
         self.reload()
 
     # --- list ---------------------------------------------------------------------------
@@ -205,6 +231,93 @@ class SessionsTab(QWidget):
         if self.player is not None:
             self.player.stop()
             self.player.setSource(QUrl.fromLocalFile(str(audio)) if audio else QUrl())
+
+    # --- transcribe a file ---------------------------------------------------------------
+    @property
+    def transcribing(self) -> bool:
+        return self._cancel is not None
+
+    def _pick_file(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, _("Transcribe file"), self._folder,
+            _("Audio and video files ({patterns})").format(patterns=MEDIA) + ";;"
+            + _("All files (*)"))
+        if not path:
+            return
+        self._folder = str(Path(path).parent)
+        dlg = TranscribeFileDialog(path, self)
+        if dlg.exec():
+            self.transcribe_file(Path(path), dlg.num_speakers())
+
+    def transcribe_file(self, file: Path, num_speakers: int | None = None) -> None:
+        if self.transcribing:
+            return
+        cancel = self._cancel = threading.Event()
+        config = copy.deepcopy(self.config)  # the settings may change meanwhile
+        shown = self.current
+        progress = _Progress(self)
+        progress.changed.connect(self._file_status)
+        progress.fraction.connect(self._file_fraction)
+        self._show_file_job(True)
+        self._file_fraction(-1)
+        self.status_message.emit(_("Loading models (first run downloads them)..."))
+
+        def report(stage: str, frac: float) -> None:
+            if cancel.is_set():
+                raise _Cancelled
+            if stage not in STAGES:
+                return
+            # speaker detection reports nothing while it looks for speech
+            known = frac > 0 or stage == "transcribe"
+            progress.fraction.emit(frac if known else -1)
+            progress.changed.emit(f"{file.name}: {_(STAGES[stage])}"
+                                  + (f" {frac:.0%}" if known else "…"))
+
+        def work() -> Path | None:
+            try:
+                return sessions.transcribe_file(file, config, num_speakers, report)
+            except _Cancelled:
+                return None
+
+        def done(path: Path | None) -> None:
+            self._show_file_job(False)
+            if path is None:
+                self.status_message.emit(_("Transcription cancelled"))
+                return
+            self.status_message.emit(_("Transcribed {file}").format(file=file.name))
+            # open it, unless the user went to another session meanwhile
+            self.reload(path if self.current == shown else None)
+
+        def failed(msg: str) -> None:
+            self._show_file_job(False)
+            self.status_message.emit("")
+            QMessageBox.critical(self, _("Transcription failed"), msg)
+
+        run_job(work, done, failed, self)
+
+    def cancel_file(self) -> None:
+        """Stops at the next progress report; nothing is stored."""
+        if self._cancel is not None:
+            self._cancel.set()
+            self.cancel_btn.setEnabled(False)
+            self.status_message.emit(_("Cancelling…"))
+
+    def _show_file_job(self, running: bool) -> None:
+        if not running:
+            self._cancel = None
+        self.file_btn.setVisible(not running)
+        self.file_bar.setVisible(running)
+        self.cancel_btn.setVisible(running)
+        self.cancel_btn.setEnabled(running)
+        self.refine_btn.setEnabled(not running)  # one big job at a time
+
+    def _file_status(self, text: str) -> None:
+        if self._cancel is not None and not self._cancel.is_set():
+            self.status_message.emit(text)
+
+    def _file_fraction(self, fraction: float) -> None:
+        self.file_bar.setRange(0, 0 if fraction < 0 else 1000)
+        self.file_bar.setValue(int(max(0.0, fraction) * 1000))
 
     # --- playback -----------------------------------------------------------------------
     def _make_player(self):
@@ -343,6 +456,7 @@ class SessionsTab(QWidget):
         progress = _Progress(self)
         progress.changed.connect(self.status_message.emit)
         self.refine_btn.setEnabled(False)
+        self.file_btn.setEnabled(False)
 
         def work():
             return sessions.refine_session(
@@ -354,11 +468,13 @@ class SessionsTab(QWidget):
 
         def done(_result):
             self.refine_btn.setEnabled(True)
+            self.file_btn.setEnabled(True)
             self.status_message.emit(_("Refined"))
             self.reload(session)
 
         def failed(msg: str):
             self.refine_btn.setEnabled(True)
+            self.file_btn.setEnabled(True)
             QMessageBox.critical(self, _("Refine failed"), msg)
 
         run_job(work, done, failed, self)

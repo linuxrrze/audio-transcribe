@@ -1,4 +1,4 @@
-"""Dialogs: naming a speaker (with consent).
+"""Dialogs: naming a speaker (with consent), options for transcribing a file.
 
 Settings: ``settings_dialog``; stored voiceprints: ``voiceprints_dialog``; first-run setup
 and model download: ``setup_wizard``.
@@ -13,13 +13,54 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
+    QSpinBox,
     QVBoxLayout,
 )
 
 from transcribe.gui import theme
+from transcribe.gui.widgets import inset, path_text
 from transcribe.i18n import _, display_label
+
+
+class TranscribeFileDialog(QDialog):
+    """How to transcribe the chosen file: the number of speakers, if known."""
+
+    def __init__(self, file_name: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(_("Transcribe file"))
+        self.speakers = inset(QSpinBox())
+        self.speakers.setRange(0, 20)
+        self.speakers.setSpecialValueText(_("auto"))
+        self.speakers.setMinimumWidth(130)
+        info = QLabel(_("If you know how many people speak, enter the number: it gives the "
+                        "most reliable speaker labels. Model and languages are taken from the "
+                        "settings."))
+        info.setWordWrap(True)
+        info.setMinimumWidth(400)
+        theme.set_role(info, "muted")
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.start_btn = buttons.addButton(_("Transcribe"),
+                                           QDialogButtonBox.ButtonRole.AcceptRole)
+        self.start_btn.setDefault(True)
+        theme.set_role(self.start_btn, "primary")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        row = QHBoxLayout()
+        row.addWidget(QLabel(_("Speakers:")))
+        row.addWidget(self.speakers)
+        row.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.addWidget(path_text(file_name))
+        layout.addLayout(row)
+        layout.addWidget(info)
+        layout.addWidget(buttons)
+
+    def num_speakers(self) -> int | None:
+        return self.speakers.value() or None
 
 
 class NameSpeakerDialog(QDialog):

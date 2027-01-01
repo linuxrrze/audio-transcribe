@@ -209,24 +209,18 @@ def transcribe(
         transcript = transcribe_audio(audio, asr, diarizer, config.asr.languages,
                                       num_speakers, report, vocabulary=vocabulary(config))
 
-    transcript.meta.update(title=file.stem, source=str(file.resolve()),
-                           asr_model=config.asr.model)
-    path = (session_store.new_session_dir(config.resolved_sessions_dir(), file.stem)
-            if save_session else None)
-    if diarize and transcript.speakers:
-        _identify(config, path, audio, transcript)
-    if path is not None:
-        if config.keep_file_audio if keep_audio is None else keep_audio:
-            from transcribe.storage.recorder import save_recording
+    def identify(path: Path | None) -> None:
+        if diarize and transcript.speakers:
+            _identify(config, path, audio, transcript)
 
-            save_recording(path, audio)
-        session_store.save_session(path, transcript, {
-            "source": str(file.resolve()), "asr_engine": config.asr.engine,
-            "asr_model": config.asr.model, "languages": config.asr.languages,
-            "diarizer": config.speakers.diarizer if diarize else None,
-            "embedding_model": config.speakers.embedding_model if diarize else None,
-        })
+    if save_session:
+        from transcribe.sessions import store_file_session
+
+        path = store_file_session(file, audio, transcript, config, identify, diarize,
+                                  keep_audio)
         err.print(_("Session saved to {path}").format(path=f"[bold]{path}[/]"))
+    else:
+        identify(None)
     _emit(exporter.render(transcript), out)
 
 

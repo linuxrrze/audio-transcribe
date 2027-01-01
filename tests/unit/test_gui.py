@@ -640,3 +640,93 @@ def test_live_tab_shows_only_the_rows_of_the_source(app, config):
         seen[kind] = [not w.isHidden() for w in (tab.input, tab.output, tab.mix)]
     assert seen == {"mic": [True, False, False], "system": [False, True, False],
                     "both": [True, True, True]}
+
+
+@pytest.fixture
+def media(tmp_path, monkeypatch):
+    """A 2 s file and a fake pipeline that reports progress until ``go`` is set."""
+    import threading
+
+    import soundfile as sf
+
+    path = tmp_path / "interview.wav"
+    sf.write(path, np.zeros(32000, np.float32), 16000)
+    seen = {"go": threading.Event(), "path": path}
+
+    def transcribe_audio(audio, asr, diarizer, languages, num_speakers=None, progress=None,
+                         vocabulary=None):
+        seen["speakers"] = num_speakers
+        while True:
+            progress("transcribe", 0.5)
+            if seen["go"].wait(0.01):
+                break
+        return Transcript([Segment(0, 1, [Word(" hello", 0, 1)], "S1")],
+                          {"S1": Speaker("S1", "Speaker 1")})
+
+    monkeypatch.setattr("transcribe.core.offline.load_engines",
+                        lambda config, diarize=True: (None, None))
+    monkeypatch.setattr("transcribe.core.offline.transcribe_audio", transcribe_audio)
+    return seen
+
+
+def test_sessions_tab_transcribes_a_file(app, config, media, monkeypatch):
+    from transcribe.gui import sessions_tab as st
+
+    monkeypatch.setattr(st.QFileDialog, "getOpenFileName",
+                        lambda *a: (str(media["path"]), ""))
+
+    def accept(dlg):
+        dlg.speakers.setValue(3)
+        return True
+
+    monkeypatch.setattr(st.TranscribeFileDialog, "exec", accept)
+    tab = st.SessionsTab(config)
+    messages = []
+    tab.status_message.connect(messages.append)
+    assert tab.cancel_btn.isHidden() and tab.file_bar.isHidden()
+    tab.file_btn.click()
+    assert tab.transcribing and tab.file_btn.isHidden() and not tab.cancel_btn.isHidden()
+    assert not tab.refine_btn.isEnabled()
+    assert pump(app, lambda: tab.file_bar.value() == 500)
+    assert "interview.wav: transcription 50%" in messages
+    media["go"].set()
+    assert pump(app, lambda: not tab.transcribing)
+    assert media["speakers"] == 3
+    assert tab.list.count() == 1 and "interview" in tab.list.item(0).text()
+    assert "hello" in tab.view.toPlainText()  # opened
+    assert not tab.file_btn.isHidden() and tab.refine_btn.isEnabled()
+
+
+def test_sessions_tab_cancels_and_reports_unreadable_file(app, config, media, tmp_path,
+                                                          monkeypatch):
+    from transcribe.gui import sessions_tab as st
+
+    tab = st.SessionsTab(config)
+    messages, errors = [], []
+    tab.status_message.connect(messages.append)
+    tab.transcribe_file(media["path"])
+    assert pump(app, lambda: tab.file_bar.value() == 500)
+    tab.cancel_btn.click()
+    assert pump(app, lambda: not tab.transcribing)
+    assert messages[-1] == "Transcription cancelled" and tab.list.count() == 0
+    assert not (tmp_path / "sessions").exists()  # nothing stored
+
+    monkeypatch.setattr(st.QMessageBox, "critical", lambda *a: errors.append(a[-1]))
+    bad = tmp_path / "notes.mp3"
+    bad.write_text("not audio")
+    tab.transcribe_file(bad)
+    assert pump(app, lambda: bool(errors))
+    assert "Cannot read audio from notes.mp3" in errors[0] and not tab.transcribing
+
+
+def test_quitting_while_transcribing_asks(app, config, media, monkeypatch):
+    from transcribe.gui import main_window as mw
+
+    window = mw.MainWindow(config)
+    window.sessions.transcribe_file(media["path"])
+    buttons = mw.QMessageBox.StandardButton
+    answers = [buttons.No, buttons.Yes]
+    monkeypatch.setattr(mw.QMessageBox, "question", lambda *a: answers.pop(0))
+    assert not window.close()
+    assert window.close() and not answers
+    assert pump(app, lambda: not window.sessions.transcribing)

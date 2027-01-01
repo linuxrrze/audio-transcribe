@@ -86,5 +86,12 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        if self.sessions.transcribing:
+            answer = QMessageBox.question(self, _("Quit"), _(
+                "A file is being transcribed. Quit and lose the progress?"))
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.sessions.cancel_file()
         self.live.shutdown()  # also stops the idle level preview
         event.accept()

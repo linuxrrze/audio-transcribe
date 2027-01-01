@@ -13,6 +13,7 @@ import numpy as np
 
 from transcribe.audio.base import SAMPLE_RATE
 from transcribe.core.config import Config, vocabulary
+from transcribe.i18n import _
 from transcribe.live.session import LIVE_TRANSCRIPT, refine_channels
 from transcribe.storage import editing, session_store
 from transcribe.storage.recorder import MERGED, load_recording, recorded_channels, save_recording
@@ -125,6 +126,67 @@ def session_audio(session_dir: Path, keep: bool = False) -> dict[str, np.ndarray
     return {"": signal}
 
 
+def store_file_session(file: Path, audio: np.ndarray, transcript: Transcript, config: Config,
+                       identify: Callable[[Path], object], diarized: bool = True,
+                       keep_audio: bool | None = None) -> Path:
+    """Save a transcribed file as a new session; returns its folder.
+
+    ``identify`` labels known speakers (it stores their exemplars in the folder).
+    ``keep_audio``: store the audio, too (default: ``keep_file_audio``)."""
+    source = str(file.resolve())
+    transcript.meta.update(title=file.stem, source=source, asr_model=config.asr.model)
+    path = session_store.new_session_dir(config.resolved_sessions_dir(), file.stem)
+    identify(path)
+    if config.keep_file_audio if keep_audio is None else keep_audio:
+        save_recording(path, audio)
+    session_store.save_session(path, transcript, {
+        "source": source, "asr_engine": config.asr.engine,
+        "asr_model": config.asr.model, "languages": config.asr.languages,
+        "diarizer": config.speakers.diarizer if diarized else None,
+        "embedding_model": config.speakers.embedding_model if diarized else None,
+    })
+    return path
+
+
+def transcribe_file(file: Path, config: Config, num_speakers: int | None = None,
+                    progress: StageProgress | None = None) -> Path:
+    """Transcribe an audio or video file into a new session; returns its folder.
+
+    ``progress`` may raise to cancel: nothing is stored before the transcript is done."""
+    from transcribe.audio.file import load_audio
+    from transcribe.core.offline import load_engines, transcribe_audio
+
+    report = progress or (lambda stage, frac: None)
+    try:
+        audio = load_audio(file)
+    except Exception as e:  # not audio, damaged, no audio track: depends on the decoder
+        raise ValueError(_("Cannot read audio from {file}: {error}").format(
+            file=file.name, error=e)) from e
+    if not len(audio):
+        raise ValueError(_("{file} contains no audio").format(file=file.name))
+    asr, diarizer = load_engines(config, diarize=True)
+    report("diarize", 0.0)
+    transcript = transcribe_audio(audio, asr, diarizer, config.asr.languages, num_speakers,
+                                  report, vocabulary=vocabulary(config))
+    report("speakers", 1.0)
+
+    def identify(session_dir: Path) -> None:
+        if transcript.speakers:
+            _identify_speakers(session_dir, audio, transcript, config)
+
+    return store_file_session(file, audio, transcript, config, identify)
+
+
+def _identify_speakers(session_dir: Path, audio: np.ndarray | dict[str, np.ndarray],
+                       transcript: Transcript, config: Config) -> None:
+    if config.speakers.identify_known or config.speakers.store_voiceprints:
+        from transcribe.speakers.embedder import SherpaEmbedder
+        from transcribe.speakers.identity import process_session
+
+        process_session(session_dir, audio, transcript, SherpaEmbedder.from_config(config),
+                        config)
+
+
 def rename_speaker(session_dir: Path, speaker_id: str, name: str) -> None:
     """Relabel a speaker (no voiceprint; see identity.name_speaker for enrollment)."""
     path = transcript_path(session_dir)
@@ -232,13 +294,9 @@ def refine_session(session_dir: Path, config: Config, num_speakers: int | None =
 
     final = refine_channels(audio, run, previous, progress)
     final.meta["asr_model"] = config.asr.model
-    if identify and final.speakers and (config.speakers.identify_known
-                                        or config.speakers.store_voiceprints):
-        from transcribe.speakers.embedder import SherpaEmbedder
-        from transcribe.speakers.identity import process_session
-
-        process_session(session_dir, audio if len(audio) > 1 else next(iter(audio.values())),
-                        final, SherpaEmbedder.from_config(config), config)
+    if identify and final.speakers:
+        _identify_speakers(session_dir, audio if len(audio) > 1
+                           else next(iter(audio.values())), final, config)
     keep_version(path)
     final.save(path)
     return final
