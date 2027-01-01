@@ -7,7 +7,7 @@ use clap::Subcommand;
 use transcribe::config::Config;
 use transcribe::export::clock;
 use transcribe::model::Transcript;
-use transcribe::{editing, identity, store};
+use transcribe::{editing, identity, lang, store};
 
 #[derive(Subcommand)]
 pub enum SessionsCommand {
@@ -65,13 +65,13 @@ pub fn find(session: &str) -> Result<PathBuf> {
         return Ok(session.into());
     }
     let root = Config::load()?.sessions_dir()?;
-    choose(session, store::list(&root)).with_context(|| format!("in {}", root.display()))
+    choose(session, store::list(&root)).with_context(|| tr!("in {}", "in {}", root.display()))
 }
 
 fn choose(session: &str, all: Vec<PathBuf>) -> Result<PathBuf> {
     let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if session == "latest" {
-        return all.into_iter().next().context("There are no sessions");
+        return all.into_iter().next().context(tr!("There are no sessions", "Es gibt keine Sitzungen"));
     }
     if let Some(whole) = all.iter().find(|p| name(p) == session) {
         return Ok(whole.clone());
@@ -79,25 +79,26 @@ fn choose(session: &str, all: Vec<PathBuf>) -> Result<PathBuf> {
     let mut found: Vec<PathBuf> = all.into_iter().filter(|p| !session.is_empty() && name(p).contains(session)).collect();
     match found.len() {
         1 => Ok(found.remove(0)),
-        0 => bail!("There is no session {session:?}"),
-        _ => bail!("Several sessions have {session:?} in their name: {}", found.iter().map(name).collect::<Vec<_>>().join(", ")),
+        0 => bail!(tr!("There is no session {session:?}", "Es gibt keine Sitzung {session:?}")),
+        _ => bail!(tr!("Several sessions have {session:?} in their name: {}", "Mehrere Sitzungen haben {session:?} im Namen: {}", found.iter().map(name).collect::<Vec<_>>().join(", "))),
     }
 }
 
 /// 1:02:03, 24:10, 00:24:10, or seconds.
 fn seconds(text: &str) -> Result<f64> {
     let part = |p: &str| p.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
-    text.split(':').map(part).try_fold(0.0, |all, p| Some(all * 60.0 + p?)).with_context(|| format!("Not a time: {text:?}"))
+    text.split(':').map(part).try_fold(0.0, |all, p| Some(all * 60.0 + p?)).with_context(|| tr!("Not a time: {text:?}", "Keine Zeit: {text:?}"))
 }
 
 fn speaker(t: &Transcript, name: &str) -> Option<String> {
-    let same = |s: &&transcribe::model::Speaker| s.label.to_lowercase() == name.to_lowercase();
+    // also as they are shown: "Sprecher 2"
+    let same = |s: &&transcribe::model::Speaker| [&s.label, &lang::label(&s.label)].iter().any(|l| l.to_lowercase() == name.to_lowercase());
     t.speakers.iter().find(|s| s.id == name).or(t.speakers.iter().find(same)).map(|s| s.id.clone())
 }
 
 fn known(t: &Transcript, name: &str) -> Result<String> {
-    let all = || t.speakers.iter().map(|s| format!("{} ({})", s.id, s.label)).collect::<Vec<_>>().join(", ");
-    speaker(t, name).with_context(|| format!("There is no speaker {name:?}, but: {}", all()))
+    let all = || t.speakers.iter().map(|s| format!("{} ({})", s.id, lang::label(&s.label))).collect::<Vec<_>>().join(", ");
+    speaker(t, name).with_context(|| tr!("There is no speaker {name:?}, but: {}", "Es gibt keinen Sprecher {name:?}, sondern: {}", all()))
 }
 
 /// The lines that start in this second, as it is shown, or else what is said then; for a
@@ -116,7 +117,7 @@ fn lines(t: &Transcript, time: &str, from: Option<&str>) -> Result<Vec<String>> 
         let id = known(t, from)?;
         found.retain(|s| s.speaker_id.as_ref() == Some(&id));
     }
-    ensure!(!found.is_empty(), "There is no such line at {time}");
+    ensure!(!found.is_empty(), tr!("There is no such line at {time}", "Bei {time} gibt es keine solche Zeile"));
     Ok(found.iter().map(|s| s.id.clone()).collect())
 }
 
@@ -126,7 +127,7 @@ fn one_line(t: &Transcript, time: &str) -> Result<String> {
     let mut found = lines(t, time, None)?;
     if found.len() > 1 {
         let start = |id: &String| t.segments.iter().find(|s| s.id == *id).map_or(0.0, |s| s.t0);
-        ensure!(time.contains('.'), "Several lines start at {time}. Choose by the exact start: {}", found.iter().map(|id| format!("{:.2}", start(id))).collect::<Vec<_>>().join(", "));
+        ensure!(time.contains('.'), tr!("Several lines start at {time}. Choose by the exact start: {}", "Mehrere Zeilen beginnen bei {time}. Wählen Sie nach dem genauen Beginn: {}", found.iter().map(|id| format!("{:.2}", start(id))).collect::<Vec<_>>().join(", ")));
         let at = seconds(time)?;
         found.sort_by(|a, b| (start(a) - at).abs().total_cmp(&(start(b) - at).abs()));
     }
@@ -137,7 +138,7 @@ fn one_line(t: &Transcript, time: &str) -> Result<String> {
 fn show(before: &Transcript, dir: &Path) -> Result<()> {
     let now = load(dir)?;
     for s in now.segments.iter().filter(|s| !before.segments.contains(s)) {
-        let who = s.speaker_id.as_ref().map(|id| format!("{}: ", now.speaker_label(id))).unwrap_or_default();
+        let who = s.speaker_id.as_ref().map(|id| format!("{}: ", lang::label(&now.speaker_label(id)))).unwrap_or_default();
         println!("[{}] {who}{}", clock(s.t0), s.text());
     }
     Ok(())
@@ -152,7 +153,7 @@ pub fn run(command: SessionsCommand) -> Result<()> {
         SessionsCommand::List => {
             for s in store::list(&Config::load()?.sessions_dir()?).iter().filter_map(|dir| store::info(dir)) {
                 let name = s.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                println!("{name:48} {}  {:2} speakers  {}", clock(s.seconds), s.speakers, s.title);
+                println!("{}", tr!("{name:48} {}  {:2} speakers  {}", "{name:48} {}  {:2} Sprecher  {}", clock(s.seconds), s.speakers, s.title));
             }
         }
         SessionsCommand::Speakers { session } => {
@@ -162,24 +163,24 @@ pub fn run(command: SessionsCommand) -> Result<()> {
                 let words: usize = own.iter().map(|x| x.words.len()).sum();
                 let first = own.first().map(|x| format!("[{}] {}", clock(x.t0), x.text().chars().take(50).collect::<String>())).unwrap_or_default();
                 let suggestion = s.suggestion.as_ref().map(|n| format!(" ({n}?)")).unwrap_or_default();
-                println!("{:4} {:24} {:4} lines {words:6} words  {}  {first}", s.id, format!("{}{suggestion}", s.label), own.len(), clock(t.seconds_of(&s.id)));
+                println!("{}", tr!("{:4} {:24} {:4} lines {words:6} words  {}  {first}", "{:4} {:24} {:4} Zeilen {words:6} Wörter  {}  {first}", s.id, format!("{}{suggestion}", lang::label(&s.label)), own.len(), clock(t.seconds_of(&s.id))));
             }
         }
         SessionsCommand::Rename { session, speaker, name } => {
             let dir = find(&session)?;
             let id = known(&load(&dir)?, &speaker)?;
             identity::name_speaker(&dir, &id, &name, false, &Config::load()?, None)?;
-            println!("{id} is now {}", name.trim());
+            println!("{}", tr!("{id} is now {}", "{id} ist jetzt {}", name.trim()));
         }
         SessionsCommand::Merge { session, keep, drop } => {
             let dir = find(&session)?;
             let t = load(&dir)?;
             let keep = known(&t, &keep)?;
             let drop = drop.iter().map(|d| known(&t, d)).collect::<Result<Vec<_>>>()?;
-            ensure!(!drop.contains(&keep), "{keep} cannot join itself");
+            ensure!(!drop.contains(&keep), tr!("{keep} cannot join itself", "{keep} kann nicht mit sich selbst zusammengeführt werden"));
             for id in drop {
                 editing::session(&dir, |t| editing::join(t, &keep, &id))?;
-                println!("{id} is now {keep} ({})", t.speaker_label(&keep));
+                println!("{}", tr!("{id} is now {keep} ({})", "{id} ist jetzt {keep} ({})", lang::label(&t.speaker_label(&keep))));
             }
         }
         SessionsCommand::Assign { session, time, speaker: name, from } => {
@@ -191,7 +192,7 @@ pub fn run(command: SessionsCommand) -> Result<()> {
                 None => editing::assign_new(t, &lines, &name),
             })?;
             if speaker(&before, &name).is_none() {
-                println!("New speaker: {}", name.trim());
+                println!("{}", tr!("New speaker: {}", "Neuer Sprecher: {}", name.trim()));
             }
             show(&before, &dir)?;
         }
@@ -201,7 +202,7 @@ pub fn run(command: SessionsCommand) -> Result<()> {
             let line = one_line(&before, &time)?;
             editing::session(&dir, |t| editing::set_text(t, &line, &text.replace('|', "\n")))?;
             if text.replace('|', " ").trim().is_empty() {
-                println!("The line is deleted");
+                println!("{}", tr!("The line is deleted", "Die Zeile ist gelöscht"));
             }
             show(&before, &dir)?;
         }

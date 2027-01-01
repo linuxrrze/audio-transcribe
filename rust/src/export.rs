@@ -1,5 +1,6 @@
 //! Transcripts as text, subtitles and data.
 
+use crate::lang;
 use crate::model::{Segment, Transcript};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -26,12 +27,12 @@ impl Format {
     }
 
     pub fn render(self, t: &Transcript) -> anyhow::Result<String> {
-        let speaker = |s: &Segment| s.speaker_id.as_deref().map(|id| t.speaker_label(id));
+        let speaker = |s: &Segment| s.speaker_id.as_deref().map(|id| lang::label(&t.speaker_label(id)));
         let lines = || t.segments.iter();
         Ok(match self {
             Self::Txt => lines().map(|s| format!("[{}] {}{}\n", clock(s.t0), speaker(s).map(|n| n + ": ").unwrap_or_default(), s.text())).collect(),
             Self::Md => {
-                let title = t.meta.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).unwrap_or("Transcript");
+                let title = t.meta.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map_or_else(|| tr!("Transcript", "Transkript"), String::from);
                 let line = |s: &Segment| format!("{}_{}_  \n{}\n", speaker(s).map(|n| format!("**{n}** ")).unwrap_or_default(), clock(s.t0), s.text());
                 format!("# {title}\n\n{}", lines().map(line).collect::<Vec<_>>().join("\n"))
             }

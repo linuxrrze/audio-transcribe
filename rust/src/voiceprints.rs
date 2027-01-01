@@ -189,8 +189,8 @@ impl Voiceprints {
 
     pub fn add_person(&self, name: &str, consent: bool) -> Result<i64> {
         let name = name.trim();
-        ensure!(!name.is_empty(), "The name is empty");
-        ensure!(self.find(name)?.is_none(), "{name} exists already");
+        ensure!(!name.is_empty(), tr!("The name is empty", "Der Name ist leer"));
+        ensure!(self.find(name)?.is_none(), tr!("{name} exists already", "{name} gibt es schon"));
         self.db.execute("INSERT INTO person (display_name, created_at, consent_at) VALUES (?, ?, ?)", params![name, now(), consent.then(now)])?;
         Ok(self.db.last_insert_rowid())
     }
@@ -207,15 +207,15 @@ impl Voiceprints {
 
     pub fn rename(&self, id: i64, name: &str) -> Result<()> {
         let name = name.trim();
-        ensure!(!name.is_empty(), "The name is empty");
-        ensure!(self.find(name)?.is_none_or(|p| p.id == id), "{name} exists already");
+        ensure!(!name.is_empty(), tr!("The name is empty", "Der Name ist leer"));
+        ensure!(self.find(name)?.is_none_or(|p| p.id == id), tr!("{name} exists already", "{name} gibt es schon"));
         self.db.execute("UPDATE person SET display_name = ? WHERE id = ?", params![name, id])?;
         Ok(())
     }
 
     /// All voiceprints of `drop` become `keep`'s, and `drop` is deleted.
     pub fn merge(&self, keep: i64, drop: i64) -> Result<()> {
-        ensure!(keep != drop, "These are the same person");
+        ensure!(keep != drop, tr!("These are the same person", "Das ist dieselbe Person"));
         let change = self.db.unchecked_transaction()?;
         change.execute("UPDATE voiceprint SET person_id = ? WHERE person_id = ?", [keep, drop])?;
         change.execute("DELETE FROM person WHERE id = ?", [drop])?;
@@ -300,7 +300,7 @@ impl Voiceprints {
     /// Writes people and their voiceprints, not encrypted; returns how many voiceprints.
     pub fn export(&self, path: &Path, names: &[String]) -> Result<usize> {
         for name in names {
-            ensure!(self.find(name)?.is_some(), "Unknown person: {name}");
+            ensure!(self.find(name)?.is_some(), tr!("Unknown person: {name}", "Unbekannte Person: {name}"));
         }
         let (mut persons, mut count) = (Vec::new(), 0);
         for p in self.persons()?.into_iter().filter(|p| names.is_empty() || names.contains(&p.name)) {
@@ -331,7 +331,7 @@ impl Voiceprints {
     pub fn import(&self, path: &Path, most: usize) -> Result<(usize, usize)> {
         let text = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
         let Some(data) = serde_json::from_str::<Export>(&text).ok().filter(|d| d.format == EXPORT_FORMAT) else {
-            bail!("{} is not an export of voiceprints", path.display());
+            bail!(tr!("{} is not an export of voiceprints", "{} ist kein Export von Stimmabdrücken", path.display()));
         };
         let mut added = 0;
         for entry in &data.persons {
@@ -351,7 +351,7 @@ impl Voiceprints {
             self.db.execute("UPDATE person SET consent_at = coalesce(consent_at, ?) WHERE id = ?", params![entry.consent_at, id])?;
             for v in &entry.voiceprints {
                 let vector = floats(&BASE64_STANDARD.decode(&v.vector)?);
-                ensure!(vector.len() == v.dim, "{}: damaged voiceprint", entry.name);
+                ensure!(vector.len() == v.dim, tr!("{}: damaged voiceprint", "{}: beschädigter Stimmabdruck", entry.name));
                 let sample = Sample { vector, seconds: v.duration_s, kind: v.channel_type };
                 added += self.learn(id, &v.model_id, &[sample], None, most)?;
             }

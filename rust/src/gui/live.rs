@@ -245,7 +245,7 @@ impl App {
                 let all = &mut r.transcript.segments;
                 let place = all.iter().rposition(|s| s.t0 <= segment.t0).map_or(0, |i| i + 1);
                 all.insert(place, segment);
-                r.lines.insert(place, line(&r.transcript, place));
+                r.lines.insert(place, line(&r.transcript, place, r.channels.len() > 1));
                 r.show(place + 1); // may need its speaker now, or no more
             }
             Event::Removed(id) => {
@@ -304,7 +304,7 @@ impl App {
                 std::thread::spawn(move || {
                     let learn_all = || {
                         let db = Voiceprints::of(&config)?;
-                        let one = |n: &Named| identity::name_speaker(&dir, &n.speaker, &n.name, n.consent, &config, Some(&db)).with_context(|| format!("The voice of {} was not learnt", n.name));
+                        let one = |n: &Named| identity::name_speaker(&dir, &n.speaker, &n.name, n.consent, &config, Some(&db)).with_context(|| tr!("The voice of {} was not learnt", "Die Stimme von {} wurde nicht gelernt", n.name));
                         Ok(learn.iter().filter_map(|n| one(n).err()).map(|e| format!("{e:#}")).collect::<Vec<_>>())
                     };
                     let problems = learn_all().unwrap_or_else(|e: anyhow::Error| vec![format!("{e:#}")]);
@@ -343,7 +343,7 @@ impl Recording {
     /// Shows a line again.
     fn show(&self, i: usize) {
         if i < self.lines.row_count() {
-            let now = line(&self.transcript, i);
+            let now = line(&self.transcript, i, self.channels.len() > 1);
             if self.lines.row_data(i).as_ref() != Some(&now) {
                 self.lines.set_row_data(i, now);
             }

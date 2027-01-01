@@ -35,7 +35,7 @@ impl Cipher {
     /// From a key as Fernet writes it: 32 bytes in URL-safe Base64.
     fn new(key: &str) -> Result<Self> {
         let bytes = BASE64_URL_SAFE.decode(key.trim()).ok().filter(|b| b.len() == 32);
-        let bytes = bytes.context("The key for the voiceprints is damaged")?;
+        let bytes = bytes.context(tr!("The key for the voiceprints is damaged", "Der Schlüssel der Stimmabdrücke ist beschädigt"))?;
         let half = |n: usize| std::array::from_fn(|i| bytes[n + i]);
         Ok(Self { sign: half(0), encrypt: half(16) })
     }
@@ -48,7 +48,7 @@ impl Cipher {
 
     pub fn encrypt(&self, data: &[u8]) -> Result<Vec<u8>> {
         let mut iv = [0; 16];
-        getrandom::fill(&mut iv).map_err(|e| anyhow!("no random numbers: {e}"))?;
+        getrandom::fill(&mut iv).map_err(|e| anyhow!(tr!("no random numbers: {e}", "keine Zufallszahlen: {e}")))?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         Ok(self.encrypt_with(data, iv, now))
     }
@@ -65,7 +65,7 @@ impl Cipher {
 
     /// Fails if the data was encrypted with another key, or changed since.
     pub fn decrypt(&self, token: &[u8]) -> Result<Vec<u8>> {
-        let wrong = || anyhow!("The voiceprints cannot be decrypted: they were encrypted with another key, or are damaged");
+        let wrong = || anyhow!(tr!("The voiceprints cannot be decrypted: they were encrypted with another key, or are damaged", "Die Stimmabdrücke können nicht entschlüsselt werden: Sie wurden mit einem anderen Schlüssel verschlüsselt oder sind beschädigt"));
         let token = BASE64_URL_SAFE.decode(token).map_err(|_| wrong())?;
         ensure!(token.len() >= HEAD + SIGNATURE && token[0] == VERSION, wrong());
         let (signed, signature) = token.split_at(token.len() - SIGNATURE);
@@ -91,7 +91,7 @@ pub fn find() -> Result<Option<Cipher>> {
 /// A new key, in the system's keyring.
 pub fn create() -> Result<Cipher> {
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|e| anyhow!("no random numbers: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| anyhow!(tr!("no random numbers: {e}", "keine Zufallszahlen: {e}")))?;
     let key = BASE64_URL_SAFE.encode(bytes);
     keyring::set(&key).with_context(no_keyring)?;
     let cipher = Cipher::new(&key)?;
@@ -100,7 +100,7 @@ pub fn create() -> Result<Cipher> {
 }
 
 fn no_keyring() -> String {
-    format!("The system's keyring, which has the key for the voiceprints, cannot be used (without one, set {ENV})")
+    tr!("The system's keyring, which has the key for the voiceprints, cannot be used (without one, set {ENV})", "Der Schlüsselbund des Systems mit dem Schlüssel der Stimmabdrücke kann nicht verwendet werden (wenn es keinen gibt, {ENV} setzen)")
 }
 
 /// Found by the same names as the Python app's `keyring` uses.

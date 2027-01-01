@@ -90,7 +90,7 @@ pub fn dir() -> Result<PathBuf> {
 pub fn whisper(name: &str) -> Result<PathBuf> {
     if name.ends_with(".bin") {
         let path = PathBuf::from(name);
-        ensure!(path.is_file(), "The model {name} does not exist");
+        ensure!(path.is_file(), tr!("The model {name} does not exist", "Das Modell {name} gibt es nicht"));
         return Ok(path);
     }
     find(&dir()?, &format!("ggml:{name}"))
@@ -106,7 +106,7 @@ pub fn onnx(name: &str) -> Result<PathBuf> {
 }
 
 fn find(root: &Path, name: &str) -> Result<PathBuf> {
-    present(root, name).ok_or_else(|| anyhow!("The model {name} is missing. Get it with: tx models download {name}"))
+    present(root, name).ok_or_else(|| anyhow!(tr!("The model {name} is missing. Get it with: tx models download {name}", "Das Modell {name} fehlt. Herunterladen mit: tx models download {name}")))
 }
 
 /// Where a model that is a single file belongs.
@@ -192,12 +192,12 @@ pub fn total_size(names: &[String]) -> Option<String> {
 fn source(name: &str) -> Result<(String, Option<&'static str>)> {
     if let Some(model) = name.strip_prefix("ggml:") {
         let plain = !model.is_empty() && model.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-        ensure!(plain, "Unknown model {name}");
+        ensure!(plain, tr!("Unknown model {name}", "Unbekanntes Modell {name}"));
         return Ok((format!("{WHISPER}/ggml-{model}.bin"), None));
     }
     match ASSETS.iter().find(|a| a.name == name) {
         Some(asset) => Ok((asset.url(), Some(asset.sha256))),
-        None => bail!("Unknown model {name}. Whisper models are called ggml:small or similar; see: tx models list"),
+        None => bail!(tr!("Unknown model {name}. Whisper models are called ggml:small or similar; see: tx models list", "Unbekanntes Modell {name}. Whisper-Modelle heißen ggml:small oder ähnlich, siehe: tx models list")),
     }
 }
 
@@ -209,7 +209,7 @@ pub fn check_name(name: &str) -> Result<()> {
 /// Downloads a model unless it is there.
 pub fn download(name: &str, progress: Progress) -> Result<()> {
     let (url, sha256) = source(name)?;
-    install(&dir()?, name, &url, sha256, progress).with_context(|| format!("Cannot download the model {name}"))
+    install(&dir()?, name, &url, sha256, progress).with_context(|| tr!("Cannot download the model {name}", "Das Modell {name} kann nicht heruntergeladen werden"))
 }
 
 /// A model appears in its place only once it is complete and checked.
@@ -222,18 +222,18 @@ fn install(root: &Path, name: &str, url: &str, sha256: Option<&str>, progress: P
     let mut file = File::options().create(true).read(true).write(true).truncate(false).open(&part)?;
     match file.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => bail!("It is already being downloaded"),
+        Err(TryLockError::WouldBlock) => bail!(tr!("It is already being downloaded", "Es wird schon heruntergeladen")),
         Err(TryLockError::Error(_)) => {} // a file system without locks
     }
     let result = fetch(url, &mut file, progress).and_then(|found| {
         if let Some(expected) = sha256 {
-            ensure!(found == expected, "The file is damaged or not the expected one (checksum {found})");
+            ensure!(found == expected, tr!("The file is damaged or not the expected one (checksum {found})", "Die Datei ist beschädigt oder nicht die erwartete (Prüfsumme {found})"));
         }
         put(root, name, url, file, &part)
     });
     let _ = std::fs::remove_file(&part); // gone already after a success with a single file
     result?;
-    ensure!(present(root, name).is_some(), "The download does not contain the model");
+    ensure!(present(root, name).is_some(), tr!("The download does not contain the model", "Der Download enthält das Modell nicht"));
     Ok(())
 }
 
@@ -288,7 +288,7 @@ fn fetch(url: &str, file: &mut File, progress: Progress) -> Result<String> {
     progress(0, 0)?;
     let body = match agent.get(url).call() {
         Ok(response) => response.into_body(),
-        Err(ureq::Error::StatusCode(404)) => bail!("There is no such model"),
+        Err(ureq::Error::StatusCode(404)) => bail!(tr!("There is no such model", "Dieses Modell gibt es nicht")),
         Err(e) => return Err(e.into()),
     };
     let size = body.content_length().unwrap_or(0);
@@ -305,7 +305,7 @@ fn fetch(url: &str, file: &mut File, progress: Progress) -> Result<String> {
         done += n as u64;
         progress(done, size)?;
     }
-    ensure!(size == 0 || done == size, "The connection ended early");
+    ensure!(size == 0 || done == size, tr!("The connection ended early", "Die Verbindung ist vorzeitig abgebrochen"));
     file.sync_all()?;
     Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }

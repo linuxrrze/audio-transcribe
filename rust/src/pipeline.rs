@@ -59,7 +59,7 @@ impl Engines {
     }
 
     fn of(whisper: Whisper, diarizer: Option<Diarizer>, config: &Config) -> Result<Self> {
-        anyhow::ensure!(!config.asr.languages.is_empty(), "asr.languages is empty");
+        anyhow::ensure!(!config.asr.languages.is_empty(), tr!("asr.languages is empty", "asr.languages ist leer"));
         Ok(Self { whisper, diarizer, speakers: config.speakers.clone(), vocabulary: vocabulary(config), languages: config.asr.languages.clone() })
     }
 

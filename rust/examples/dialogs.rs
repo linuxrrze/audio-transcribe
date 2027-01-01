@@ -41,6 +41,25 @@ fn session(root: &Path) {
     transcribe::audio::save_flac(&dir.join("audio.flac"), &tone).expect("audio");
 }
 
+/// A recording of the microphone and the computer: one that is complete, or was interrupted.
+fn call(dir: &Path, complete: bool) {
+    std::fs::create_dir_all(dir).expect("session");
+    let said = [("mic", 1, "Can you hear me?"), ("system", 2, "Yes, loud and clear."), ("system", 3, "Me too."), ("mic", 1, "Then let us start.")];
+    let segments = said.iter().enumerate().flat_map(|(i, (channel, speaker, text))| {
+        let t = i as f64 * 2.0;
+        let words = text.split(' ').map(|w| Word { text: format!(" {w}"), t0: t, t1: t + 1.5, confidence: 1.0, speaker_id: Some(format!("S{speaker}")), overlap: false });
+        words_to_segments(words, Some("en")).into_iter().map(move |mut s| {
+            (s.speaker_id, s.channel_id) = (Some(format!("S{speaker}")), channel.to_string());
+            s
+        })
+    });
+    let speaker = |n: u32| Speaker { id: format!("S{n}"), label: if n == 2 { "Ben".into() } else { format!("Speaker {n}") }, person_id: None, confirmed: false, suggestion: None, score: (n == 2).then_some(0.83) };
+    let meta = [("title".to_string(), "Call".into()), ("channels".to_string(), vec!["mic", "system"].into()), ("refined".to_string(), complete.into())].into_iter().collect();
+    let mut transcript = Transcript::new(segments.collect(), (1..=3).map(speaker).collect(), meta);
+    transcript.number_segments();
+    transcript.save(&dir.join(if complete { "transcript.json" } else { "transcript.live.json" })).expect("transcript");
+}
+
 struct Tour {
     app: Rc<App>,
     out: PathBuf,
@@ -98,6 +117,44 @@ impl Tour {
         self.fine();
         self.shot("session").await;
         assert_eq!(w.get_lines().row_count(), 24);
+        let flags: Vec<_> = w.get_sessions().iter().map(|s| (s.recorded, s.refined, s.unfinished)).collect();
+        assert_eq!(flags, [(false, false, false), (true, true, false), (true, false, true)]);
+
+        // Microphone and computer
+        w.invoke_select(1);
+        self.fine();
+        assert_eq!(w.get_lines().iter().map(|l| l.channel).collect::<Vec<_>>(), [1, 2, 0, 1]);
+        self.shot("call").await;
+        w.invoke_open_again();
+        assert!(w.get_several_channels());
+        self.shot("call-again").await;
+        w.set_dialog(Dialog::None);
+        w.invoke_select(0);
+
+        // Another program has written a session
+        call(&self.data.join("sessions/2027-01-02_090000_call"), true);
+        w.invoke_refresh_sessions();
+        assert_eq!((w.get_sessions().row_count(), w.get_current(), w.get_heading().as_str()), (4, 1, "Talk about spring"));
+        std::fs::remove_dir_all(self.data.join("sessions/2027-01-02_090000_call")).expect("session");
+        w.invoke_refresh_sessions();
+        assert_eq!((w.get_sessions().row_count(), w.get_current()), (3, 0));
+
+        // Closing the window while something goes on
+        let close = || w.window().dispatch_event(WindowEvent::CloseRequested);
+        w.set_dialog(Dialog::Join);
+        w.set_running(true);
+        for (stage, what) in [(3, 2), (5, 3)] {
+            w.set_stage(stage);
+            close();
+            close(); // asks only once
+            assert!(w.get_dialog() == Dialog::Quit && w.get_quit_what() == what && w.window().is_visible());
+            self.shot(&format!("quit-{what}")).await;
+            w.invoke_stay();
+            assert!(w.get_dialog() == Dialog::Join);
+        }
+        w.set_running(false);
+        w.set_dialog(Dialog::None);
+        assert!(self.app.may_close());
 
         // Lines: click, shift and control, double click
         self.click(600.0, 120.0).await;
@@ -160,7 +217,9 @@ impl Tour {
         w.invoke_open_people();
         let id = |name: &str| w.get_people().iter().find(|p| p.name == name).expect("person").id;
         assert_eq!(w.get_people().row_count(), 3);
+        assert_eq!(w.get_unused_voiceprints(), 1);
         w.set_person(0);
+        assert_eq!(w.get_people().row_data(0).unwrap().sources, "2027-01-01_100000_talk, ann.wav");
         self.shot("people").await;
         w.invoke_rename_person(id("Ann"), "Ben".into());
         assert!(w.get_dialog_error() != "");
@@ -238,7 +297,29 @@ impl Tour {
         for (tab, x) in [("vocabulary", 380.0), ("speakers", 490.0), ("live", 580.0), ("voiceprints", 680.0), ("general", 790.0)] {
             self.click(x, 149.0).await;
             self.shot(&format!("settings-{tab}")).await;
+            if tab == "vocabulary" {
+                let file = self.data.join("words.txt");
+                std::fs::write(&file, (0..100).map(|i| format!("word number {i}\n")).collect::<String>() + "Fan Fress -> Fentriss\n").expect("words");
+                w.set_settings(Settings { vocabulary: "FAU".into(), ..w.get_settings() });
+                self.app.import_vocabulary(&file);
+                self.fine();
+                let counted = w.invoke_count_vocabulary(w.get_settings().vocabulary);
+                assert!((counted.terms, counted.corrections, counted.words) == (101, 1, 102) && (1..102).contains(&counted.fitting));
+                self.shot("settings-vocabulary-full").await;
+                self.app.export_vocabulary(&file);
+                assert!(std::fs::read_to_string(&file).expect("words").starts_with("FAU\nword number 0\n"));
+            }
         }
+        // Set up again: shows what is chosen, also languages that are not offered
+        w.set_profile("".into());
+        w.invoke_set_up();
+        assert!(w.get_dialog() == Dialog::Setup && w.get_profile() == "balanced");
+        w.set_settings(Settings { languages: "fr,it".into(), ..w.get_settings() });
+        w.set_dialog(Dialog::None);
+        self.wait().await;
+        w.set_dialog(Dialog::Setup);
+        self.shot("setup-again").await;
+        w.invoke_open_settings();
         w.set_settings(Settings { languages: "xx".into(), ..w.get_settings() });
         w.invoke_save_settings();
         assert!(w.get_dialog() == Dialog::Settings && w.get_dialog_error() != "");
@@ -249,6 +330,10 @@ impl Tour {
         println!("{saved}");
         assert!(w.get_dialog() == Dialog::None && saved.contains("Fentriss") && saved.contains("step = 1.5") && saved.contains("refine_model = \"base\"") && !saved.contains("beam_size") && !saved.contains("\nmodel"));
         self.shot("german").await;
+        w.invoke_open_settings();
+        self.click(790.0, 149.0).await;
+        self.shot("german-general").await;
+        w.set_dialog(Dialog::None);
         w.window().set_size(slint::LogicalSize::new(960.0, 560.0));
         w.invoke_select_line(1, false, false);
         self.shot("small").await;
@@ -269,6 +354,8 @@ fn main() {
     let data = tempfile::tempdir().expect("data");
     let path = |name: &str| data.path().join(name);
     session(&path("sessions"));
+    call(&path("sessions/2026-12-31_150000_call"), true);
+    call(&path("sessions/2026-12-30_150000_call"), false);
     let people = Voiceprints::open(&path("voices.sqlite")).expect("people");
     for name in ["Ann", "Ben", "Carla"] {
         let id = people.add_person(name, name != "Ben").expect("person");

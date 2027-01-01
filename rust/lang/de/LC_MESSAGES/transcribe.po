@@ -525,3 +525,65 @@ msgstr "{} Personen, {} neue Stimmabdrücke"
 
 msgid "{}: {} new voiceprints"
 msgstr "{}: {} neue Stimmabdrücke"
+
+msgid "Number of speakers on each channel (0: find out)"
+msgstr "Anzahl der Sprecher auf jedem Kanal (0: ermitteln)"
+
+msgid "Learnt from: {}"
+msgstr "Gelernt aus: {}"
+
+msgid "Words: {}, corrections: {}"
+msgstr "Wörter: {}, Korrekturen: {}"
+
+msgid "Whisper can only be told the first {} of {} words; put the important ones first. Corrections always apply."
+msgstr "Whisper können nur die ersten {} von {} Wörtern genannt werden; setzen Sie die wichtigen an den Anfang. Korrekturen gelten immer."
+
+msgid "Clear"
+msgstr "Leeren"
+
+msgid "Models, languages, voiceprints"
+msgstr "Modelle, Sprachen, Stimmabdrücke"
+
+msgid "Set up again…"
+msgstr "Neu einrichten…"
+
+msgid "Transcribe {}: local transcription with speaker identification. Audio and voiceprints never leave this computer."
+msgstr "Transcribe {}: lokale Transkription mit Sprechererkennung. Ton und Stimmabdrücke verlassen diesen Computer nie."
+
+msgid "Quit"
+msgstr "Beenden"
+
+msgid "A recording is running. Stop it and quit?"
+msgstr "Eine Aufnahme läuft. Anhalten und beenden?"
+
+msgid "The recording is being transcribed once more. Quit anyway?"
+msgstr "Die Aufnahme wird noch einmal transkribiert. Trotzdem beenden?"
+
+msgid "A transcription is running. Quit and lose its progress?"
+msgstr "Eine Transkription läuft. Beenden und den Fortschritt verlieren?"
+
+msgid "Something is still being downloaded or saved. Quit anyway?"
+msgstr "Es wird noch etwas heruntergeladen oder gespeichert. Trotzdem beenden?"
+
+msgid "The recording and what was transcribed so far stay as a session. It can be transcribed again later."
+msgstr "Die Aufnahme und was bisher transkribiert wurde, bleiben als Sitzung. Sie kann später erneut transkribiert werden."
+
+msgid "Similarity {}"
+msgstr "Ähnlichkeit {}"
+
+msgid "Sessions"
+msgstr "Sitzungen"
+
+msgid "not finished"
+msgstr "unfertig"
+
+msgid "recorded"
+msgstr "aufgenommen"
+
+msgid "transcribed once more"
+msgstr "noch einmal transkribiert"
+
+msgid "{n} voiceprint was made with another speaker model and is not used: learn the voice again."
+msgid_plural "{n} voiceprints were made with another speaker model and are not used: learn the voices again."
+msgstr[0] "{n} Stimmabdruck stammt von einem anderen Sprechermodell und wird nicht verwendet: Lernen Sie die Stimme neu."
+msgstr[1] "{n} Stimmabdrücke stammen von einem anderen Sprechermodell und werden nicht verwendet: Lernen Sie die Stimmen neu."

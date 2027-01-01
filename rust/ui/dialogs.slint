@@ -3,7 +3,7 @@
 import { LineEdit, TextEdit, CheckBox, ComboBox, SpinBox, Slider, TabWidget, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Card, TextButton } from "theme.slint";
 
-export enum Dialog { none, name, name-live, join, line, count, people, person, microphone, devices, settings, setup }
+export enum Dialog { none, name, name-live, join, line, count, people, person, microphone, devices, settings, setup, quit }
 
 export struct SpeakerRow {
     id: string,
@@ -13,12 +13,18 @@ export struct SpeakerRow {
     // of the speech, in percent
     share: int,
     suggestion: string,
+    // how similar the voice is to that of the person, or empty
+    score: string,
 }
 
 export struct PersonRow {
     id: int,
     name: string,
     voiceprints: int,
+    // of speech in them
+    length: string,
+    // where they are from
+    sources: string,
     // the day they agreed, or empty
     consent: string,
     notes: string,
@@ -84,9 +90,21 @@ export struct Settings {
     keep-audio: bool,
 }
 
+export struct VocabularyCount {
+    terms: int,
+    corrections: int,
+    // the words Whisper should know, and how many of them it can be told
+    words: int,
+    fitting: int,
+}
+
 export global Names {
     pure public function of(name: string, voice: int) -> string {
         name == "" ? @tr("Speaker {}", voice) : name
+    }
+    // 1 the microphone, 2 what the computer plays
+    pure public function channel(channel: int) -> string {
+        channel == 1 ? @tr("Microphone") : channel == 2 ? @tr("Computer") : ""
     }
     out property <string> someone-new: @tr("Someone new…");
     out property <string> usual-microphone: @tr("Usual microphone");
@@ -287,6 +305,8 @@ export component CountDialog inherits Modal {
     in property <string> file;
     // a session that has a transcript already
     in property <bool> again;
+    // microphone and computer each have their own
+    in property <bool> several-channels;
     callback done(speakers: int);
     title: root.again ? @tr("Transcribe again") : @tr("Transcribe file");
     init => {
@@ -300,7 +320,7 @@ export component CountDialog inherits Modal {
     HorizontalLayout {
         spacing: 12px;
         Text {
-            text: @tr("Number of speakers (0: find out)");
+            text: root.several-channels ? @tr("Number of speakers on each channel (0: find out)") : @tr("Number of speakers (0: find out)");
             color: Theme.text;
             vertical-alignment: center;
             horizontal-stretch: 1;
@@ -352,6 +372,8 @@ export component PeopleDialog inherits Modal {
     in property <bool> busy;
     // what was done last
     in property <string> notice;
+    // voiceprints that were made with another model
+    in property <int> unused;
     in-out property <int> current: -1;
     callback rename(id: int, name: string);
     callback merge(keep: int, drop: int);
@@ -374,7 +396,7 @@ export component PeopleDialog inherits Modal {
         text: @tr("People whose voices are recognised. Voiceprints are biometric data: they stay on this computer and need the person's consent.");
     }
     Rectangle {
-        height: clamp(root.height - 536px, 60px, 190px);
+        height: clamp(root.height - 560px - (root.unused > 0 ? 42px : 0px), 60px, 190px);
         border-width: 1px;
         border-radius: 7px;
         border-color: Theme.border;
@@ -410,8 +432,8 @@ export component PeopleDialog inherits Modal {
                         horizontal-stretch: 1;
                     }
                     Text {
-                        width: 130px;
-                        text: @tr("{n} voiceprint" | "{n} voiceprints" % person.voiceprints);
+                        width: 190px;
+                        text: @tr("{n} voiceprint" | "{n} voiceprints" % person.voiceprints) + (person.voiceprints > 0 ? " · " + person.length : "");
                         color: Theme.muted;
                         font-size: 12px;
                         vertical-alignment: center;
@@ -432,12 +454,21 @@ export component PeopleDialog inherits Modal {
             }
         }
     }
+    if root.unused > 0: Hint {
+        color: Theme.danger;
+        text: @tr("{n} voiceprint was made with another speaker model and is not used: learn the voice again." | "{n} voiceprints were made with another speaker model and are not used: learn the voices again." % root.unused);
+    }
     // Anew for each person, so that nothing entered for one is left for another
     for person[i] in root.people: VerticalLayout {
         visible: i == root.current;
         height: i == root.current ? self.preferred-height : 0px;
         padding-bottom: i == root.current ? 0px : -12px;
         spacing: 8px;
+        if i == root.current: Hint {
+            wrap: no-wrap;
+            overflow: elide;
+            text: person.sources == "" ? @tr("No voiceprints yet.") : @tr("Learnt from: {}", person.sources);
+        }
         if i == root.current: HorizontalLayout {
             spacing: 8px;
             name := LineEdit {
@@ -884,6 +915,11 @@ export component SettingsDialog inherits Modal {
     in property <[string]> refine-models;
     in property <int> refine-index;
     in property <string> saved-in;
+    in property <string> version;
+    in property <VocabularyCount> counted;
+    callback import-vocabulary();
+    callback export-vocabulary();
+    callback set-up();
     callback browse();
     callback save();
     title: @tr("Settings");
@@ -964,9 +1000,39 @@ export component SettingsDialog inherits Modal {
                     text: @tr("Names, acronyms and jargon to recognise, one per line, the important ones first. “wrong -> right” corrects a word that is still misheard. # starts a comment, which is not kept.");
                 }
                 TextEdit {
-                    text: root.settings.vocabulary;
-                    edited(text) => {
-                        root.settings.vocabulary = text;
+                    text <=> root.settings.vocabulary;
+                }
+                Hint {
+                    text: @tr("Words: {}, corrections: {}", root.counted.terms, root.counted.corrections);
+                }
+                if root.counted.fitting < root.counted.words: Hint {
+                    color: Theme.danger;
+                    text: @tr("Whisper can only be told the first {} of {} words; put the important ones first. Corrections always apply.", root.counted.fitting, root.counted.words);
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    TextButton {
+                        small: true;
+                        text: @tr("Import…");
+                        clicked => {
+                            root.import-vocabulary();
+                        }
+                    }
+                    TextButton {
+                        small: true;
+                        text: @tr("Export…");
+                        enabled: root.settings.vocabulary != "";
+                        clicked => {
+                            root.export-vocabulary();
+                        }
+                    }
+                    SureButton {
+                        action: @tr("Clear");
+                        enabled: root.settings.vocabulary != "";
+                        sure => {
+                            root.settings.vocabulary = "";
+                        }
                     }
                 }
             }
@@ -1180,6 +1246,18 @@ export component SettingsDialog inherits Modal {
                         root.settings.keep-audio = self.checked;
                     }
                 }
+                Setting {
+                    label: @tr("Models, languages, voiceprints");
+                    TextButton {
+                        text: @tr("Set up again…");
+                        clicked => {
+                            root.set-up();
+                        }
+                    }
+                }
+                Hint {
+                    text: @tr("Transcribe {}: local transcription with speaker identification. Audio and voiceprints never leave this computer.", root.version);
+                }
             }
         }
     }
@@ -1247,10 +1325,14 @@ export component SetupDialog inherits Modal {
     in property <string> recommended;
     // of these three, with all models
     in property <[string]> sizes;
+    property <string> other-languages;
     callback save();
     title: @tr("Set up Transcribe");
     card-width: 600px;
     init => {
+        if (root.settings.languages != "de" && root.settings.languages != "en" && root.settings.languages != "de,en") {
+            root.other-languages = root.settings.languages;
+        }
         self.focus();
     }
     pure function about(profile: string, size: string) -> string {
@@ -1286,10 +1368,11 @@ export component SetupDialog inherits Modal {
     Setting {
         label: @tr("Spoken languages");
         ComboBox {
-            model: [@tr("German and English"), @tr("German only"), @tr("English only")];
-            current-index: root.settings.languages == "de" ? 1 : root.settings.languages == "en" ? 2 : 0;
+            // The last one: others, from the settings
+            model: root.other-languages == "" ? [@tr("German and English"), @tr("German only"), @tr("English only")] : [@tr("German and English"), @tr("German only"), @tr("English only"), root.other-languages];
+            current-index: root.settings.languages == "de" ? 1 : root.settings.languages == "en" ? 2 : root.settings.languages == root.other-languages ? 3 : 0;
             selected => {
-                root.settings.languages = self.current-index == 1 ? "de" : self.current-index == 2 ? "en" : "de,en";
+                root.settings.languages = self.current-index == 1 ? "de" : self.current-index == 2 ? "en" : self.current-index == 3 ? root.other-languages : "de,en";
             }
         }
     }
@@ -1321,6 +1404,37 @@ export component SetupDialog inherits Modal {
         }
         done => {
             root.save();
+        }
+    }
+}
+
+// Before the window closes while something goes on
+export component QuitDialog inherits Modal {
+    // 0 recording, 1 transcribing a recording once more, 2 transcribing, 3 something else
+    in property <int> what;
+    callback quit();
+    title: @tr("Quit");
+    init => {
+        self.focus();
+    }
+    Text {
+        text: root.what == 0 ? @tr("A recording is running. Stop it and quit?")
+            : root.what == 1 ? @tr("The recording is being transcribed once more. Quit anyway?")
+            : root.what == 2 ? @tr("A transcription is running. Quit and lose its progress?")
+            : @tr("Something is still being downloaded or saved. Quit anyway?");
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+    if root.what < 2: Hint {
+        text: @tr("The recording and what was transcribed so far stay as a session. It can be transcribed again later.");
+    }
+    Answer {
+        text: @tr("Quit");
+        close => {
+            root.close();
+        }
+        done => {
+            root.quit();
         }
     }
 }

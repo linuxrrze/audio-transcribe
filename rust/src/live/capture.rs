@@ -97,24 +97,24 @@ impl Capture {
             Source::File { path, fast } => capture.play(audio::load(path)?, *fast, send),
             Source::Microphone(device) if pulse => capture.parec(pulse::device(device.as_deref().unwrap_or("@DEFAULT_SOURCE@")), send)?,
             Source::Output(device) if pulse => capture.parec(pulse::device(&device.as_ref().map_or("@DEFAULT_MONITOR@".into(), |d| pulse::monitor(d))), send)?,
-            Source::App(app) if app.is_empty() => bail!("Which application? app:<name or process id>"),
+            Source::App(app) if app.is_empty() => bail!(tr!("Which application? app:<name or process id>", "Welche Anwendung? app:<Name oder Prozessnummer>")),
             Source::App(app) if pulse => capture.application(app.clone(), parecs, send),
             Source::App(app) if cfg!(target_os = "macos") => {
-                ensure!(tap::available(), tap::MISSING);
+                ensure!(tap::available(), tap::missing());
                 capture.application(app.clone(), tap::commands, send);
             }
-            Source::App(_) if cfg!(windows) => bail!("A single application cannot be recorded on Windows yet; record the whole output"),
-            Source::App(_) => bail!("Recording an application needs pactl and parec (pulseaudio-utils)"),
-            Source::Output(_) if cfg!(target_os = "linux") => bail!("Recording what the computer plays needs pactl and parec (pulseaudio-utils; PipeWire has the server for it)"),
+            Source::App(_) if cfg!(windows) => bail!(tr!("A single application cannot be recorded on Windows yet; record the whole output", "Eine einzelne Anwendung kann unter Windows noch nicht aufgenommen werden; nehmen Sie die ganze Ausgabe auf")),
+            Source::App(_) => bail!(tr!("Recording an application needs pactl and parec (pulseaudio-utils)", "Um eine Anwendung aufzunehmen, sind pactl und parec nötig (pulseaudio-utils)")),
+            Source::Output(_) if cfg!(target_os = "linux") => bail!(tr!("Recording what the computer plays needs pactl and parec (pulseaudio-utils; PipeWire has the server for it)", "Um aufzunehmen, was der Computer abspielt, sind pactl und parec nötig (pulseaudio-utils; PipeWire hat den Server dafür)")),
             Source::Microphone(device) => {
                 let device = find(device.as_deref(), true)?;
-                let config = device.default_input_config().context("The microphone cannot be used")?;
+                let config = device.default_input_config().context(tr!("The microphone cannot be used", "Das Mikrofon kann nicht verwendet werden"))?;
                 capture._stream = Some(stream(&device, &config, send)?);
             }
             Source::Output(device) => {
                 // Nothing comes while nothing plays: silence has to be put in between
                 let device = find(device.as_deref(), false)?;
-                let config = device.default_output_config().context("The output cannot be recorded")?;
+                let config = device.default_output_config().context(tr!("The output cannot be recorded", "Die Ausgabe kann nicht aufgenommen werden"))?;
                 let mixer = Arc::new(Mutex::new(Vec::from([("output".to_string(), Waiting::default())])));
                 let (into, failed) = (mixer.clone(), Arc::new(Mutex::new(None)));
                 let problem = failed.clone();
@@ -267,7 +267,7 @@ fn record(mut command: Command, stopped: &Arc<AtomicBool>, processes: &Mutex<Vec
         }
         let problem = problem.join().unwrap_or_default();
         if !stopped.load(Ordering::SeqCst) {
-            send(Sound::Ended(Some(if problem.is_empty() { "The recording has ended by itself".into() } else { problem })));
+            send(Sound::Ended(Some(if problem.is_empty() { tr!("The recording has ended by itself", "Die Aufnahme hat von selbst aufgehört") } else { problem })));
         }
     });
     Ok(())
@@ -353,12 +353,12 @@ fn find(wanted: Option<&str>, input: bool) -> Result<cpal::Device> {
     let host = cpal::default_host();
     let Some(wanted) = wanted else {
         let device = if input { host.default_input_device() } else { host.default_output_device() };
-        return device.ok_or_else(|| if input { anyhow!("There is no microphone") } else { anyhow!("There is no sound output") });
+        return device.ok_or_else(|| if input { anyhow!(tr!("There is no microphone", "Es gibt kein Mikrofon")) } else { anyhow!(tr!("There is no sound output", "Es gibt keine Tonausgabe")) });
     };
     let all: Vec<cpal::Device> = if input { host.input_devices()?.collect() } else { host.output_devices()?.collect() };
     let names: Vec<String> = all.iter().map(name).collect();
     let index = choose(wanted, &names)?;
-    all.into_iter().nth(index).context("The device is gone")
+    all.into_iter().nth(index).context(tr!("The device is gone", "Das Gerät ist nicht mehr da"))
 }
 
 /// The device with this name, or the only one whose name contains it.
@@ -370,7 +370,7 @@ pub(super) fn choose(wanted: &str, names: &[String]) -> Result<usize> {
     let found: Vec<usize> = (0..names.len()).filter(|i| names[*i].to_lowercase().contains(&low)).collect();
     match found[..] {
         [i] => Ok(i),
-        _ => bail!("There is no single device {wanted:?}, but: {}", names.join(", ")),
+        _ => bail!(tr!("There is no single device {wanted:?}, but: {}", "Es gibt nicht genau ein Gerät {wanted:?}, sondern: {}", names.join(", "))),
     }
 }
 
@@ -384,7 +384,7 @@ fn stream(device: &cpal::Device, config: &cpal::SupportedStreamConfig, send: Sen
         SampleFormat::U16 => listen::<u16>(device, plain, raw),
         SampleFormat::I32 => listen::<i32>(device, plain, raw),
         SampleFormat::U8 => listen::<u8>(device, plain, raw),
-        other => bail!("The sound input has an unknown format ({other})"),
+        other => bail!(tr!("The sound input has an unknown format ({other})", "Der Toneingang hat ein unbekanntes Format ({other})")),
     }?;
     let resampler = Stream16k::new(rate)?;
     std::thread::spawn(move || resample(blocks, resampler, send));
@@ -505,7 +505,7 @@ pub fn record_for(source: &Source, seconds: f64, mut heard: impl FnMut(f64, f32)
             }
             Ok(Sound::Ended(None)) => break,
             Ok(Sound::Ended(Some(problem))) => bail!(problem),
-            Err(_) => bail!("No sound comes from {source}"),
+            Err(_) => bail!(tr!("No sound comes from {source}", "Von {source} kommt kein Ton")),
         }
     }
     all.truncate(most);

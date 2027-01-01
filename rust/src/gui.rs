@@ -14,6 +14,8 @@ use crate::config::Config;
 use crate::editing;
 use crate::export::{clock, Format};
 use crate::identity::{self, Kind};
+use crate::lang;
+use crate::live::{MICROPHONE, SYSTEM};
 use crate::model::Transcript;
 use crate::models;
 use crate::pipeline::{self, Stage};
@@ -47,6 +49,8 @@ pub struct App {
     /// Of the open session, once it was played
     player: RefCell<Option<Player>>,
     clock: slint::Timer,
+    /// What was open when the window was to be closed
+    before_quit: Cell<Dialog>,
     live: live::Live,
     check: devices::Check,
 }
@@ -80,12 +84,10 @@ pub fn run(smoke_test: bool) -> Result<()> {
     Ok(())
 }
 
-/// "auto": the system's language.
 fn set_language(language: &str) {
-    let system = || sys_locale::get_locale().unwrap_or_default();
-    let german = language == "de" || (language == "auto" && system().starts_with("de"));
+    lang::set(language);
     // Fails only for languages that are not there
-    let _ = slint::select_bundled_translation(if german { "de" } else { "en" });
+    let _ = slint::select_bundled_translation(if lang::german() { "de" } else { "en" });
 }
 
 fn model<T: Clone + 'static>(rows: impl IntoIterator<Item = T>) -> ModelRc<T> {
@@ -111,11 +113,13 @@ impl App {
             pending: RefCell::default(),
             player: RefCell::default(),
             clock: slint::Timer::default(),
+            before_quit: Cell::new(Dialog::None),
             live: live::Live::default(),
             check: devices::Check::default(),
         });
         APP.with(|a| *a.borrow_mut() = Rc::downgrade(&app));
         app.connect();
+        app.window.set_version(env!("CARGO_PKG_VERSION").into());
         app.settings_changed()?;
         if first {
             app.open_setup();
@@ -138,6 +142,25 @@ impl App {
         }
         on!(on_transcribe_file, |app| app.choose_file());
         on!(on_download, |app| app.download());
+        on!(on_refresh_sessions, |app| app.reload().err().iter().for_each(|e| app.fail(e)));
+        on!(on_quit, |app| app.quit());
+        on!(on_stay, |app| app.window.set_dialog(app.before_quit.get()));
+        let weak = Rc::downgrade(self);
+        w.window().on_close_requested(move || match weak.upgrade() {
+            Some(app) if !app.may_close() => slint::CloseRequestResponse::KeepWindowShown,
+            _ => slint::CloseRequestResponse::HideWindow,
+        });
+        w.on_count_vocabulary(|text| {
+            let vocabulary = Vocabulary::parse(&text);
+            let (words, fitting) = vocabulary.hint_words();
+            VocabularyCount { terms: vocabulary.terms.len() as i32, corrections: vocabulary.corrections.len() as i32, words: words.len() as i32, fitting: fitting as i32 }
+        });
+        on!(on_import_vocabulary, |app| app.ask(app.file_dialog().pick_file(), |app, file| app.import_vocabulary(&file)));
+        on!(on_export_vocabulary, |app| {
+            let dialog = app.file_dialog().set_file_name("vocabulary.txt").add_filter("txt", &["txt"]);
+            app.ask(dialog.save_file(), |app, file| app.export_vocabulary(&file));
+        });
+        on!(on_set_up, |app| app.open_setup());
         on!(on_dismiss_error, |app| app.window.set_error("".into()));
         on!(on_cancel, |app| {
             app.cancel.store(true, Ordering::Relaxed);
@@ -263,6 +286,68 @@ impl App {
         Ok(())
     }
 
+    /// Reads the sessions again; the open one stays open if it is still there.
+    fn reload(&self) -> Result<()> {
+        let open = self.session();
+        self.refresh()?;
+        let place = open.and_then(|open| self.sessions.borrow().iter().position(|s| *s == open));
+        match place {
+            Some(i) => {
+                self.window.set_current(i as i32);
+                self.show(i);
+            }
+            None => {
+                self.pause();
+                self.window.set_current(-1);
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks first if something goes on that would be lost.
+    pub fn may_close(&self) -> bool {
+        let w = &self.window;
+        let recording = w.get_live_state() != LiveState::Setup;
+        if !recording && !w.get_running() {
+            return true;
+        }
+        w.set_quit_what(match w.get_stage() {
+            _ if recording => i32::from(w.get_live_stopping()),
+            DOWNLOADING | LEARNING => 3,
+            _ => 2,
+        });
+        if w.get_dialog() != Dialog::Quit {
+            self.before_quit.set(w.get_dialog());
+            w.set_dialog(Dialog::Quit);
+        }
+        false
+    }
+
+    /// Closes the window; `run` then ends a recording.
+    fn quit(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let _ = self.window.hide(); // fails only without a window
+    }
+
+    /// Adds the words and corrections of a file to those in the settings dialog.
+    pub fn import_vocabulary(&self, file: &Path) {
+        match std::fs::read_to_string(file) {
+            Ok(text) => {
+                let mut all = Vocabulary::parse(&self.window.get_settings().vocabulary);
+                all.add(Vocabulary::parse(&text));
+                self.window.set_settings(Settings { vocabulary: all.to_text().into(), ..self.window.get_settings() });
+                self.window.set_dialog_error("".into());
+            }
+            Err(e) => self.window.set_dialog_error(format!("{}: {e}", file.display()).into()),
+        }
+    }
+
+    pub fn export_vocabulary(&self, file: &Path) {
+        let text = Vocabulary::parse(&self.window.get_settings().vocabulary).to_text() + "\n";
+        let problem = std::fs::write(file, text).err().map(|e| format!("{}: {e}", file.display()));
+        self.window.set_dialog_error(problem.unwrap_or_default().into());
+    }
+
     /// Without its models the window offers their download.
     fn find_missing(&self) -> Result<Vec<String>> {
         let missing = models::missing(&self.config.borrow(), true)?;
@@ -325,7 +410,7 @@ impl App {
             let problem = match learned() {
                 Ok(_) => None,
                 Err(e) if learn => Some(match identity::name_speaker(&dir, &id, &name, false, &config, None) {
-                    Ok(_) => e.context("The speaker has the name, but the voice was not learnt"),
+                    Ok(_) => e.context(tr!("The speaker has the name, but the voice was not learnt", "Der Sprecher hat den Namen, aber die Stimme wurde nicht gelernt")),
                     Err(e) => e,
                 }),
                 Err(e) => Some(e),
@@ -441,11 +526,14 @@ impl App {
     pub fn open_count(&self, file: PathBuf) {
         self.window.set_count_file(name_of(&file).into());
         self.window.set_again(false);
+        self.window.set_several_channels(false);
         *self.pending.borrow_mut() = Some(file);
         self.window.set_dialog(Dialog::Count);
     }
 
     fn open_again(&self) {
+        let transcript = self.session().and_then(|dir| Transcript::load(&store::transcript_path(&dir)).ok());
+        self.window.set_several_channels(transcript.is_some_and(|t| several_channels(&t)));
         *self.pending.borrow_mut() = None;
         self.window.set_count_file(self.window.get_heading());
         self.window.set_again(true);
@@ -539,7 +627,7 @@ impl App {
                     }
                 });
             }
-            Some(Err(e)) => self.fail(&e.context("The recording cannot be played")),
+            Some(Err(e)) => self.fail(&e.context(tr!("The recording cannot be played", "Die Aufnahme kann nicht abgespielt werden"))),
             None => {}
         }
     }
@@ -593,11 +681,15 @@ impl App {
             let used = self.config.borrow().speakers.embedding_model.clone();
             let chosen = before.as_ref().map(|b| db.list(b.id.into())).transpose()?.unwrap_or_default();
             w.set_voiceprints(model(chosen.into_iter().map(|v| voiceprint(v, &used))));
+            let mut unused = 0;
             let rows = db.persons()?.into_iter().map(|p| {
+                let voiceprints = db.list(p.id)?;
+                unused += voiceprints.iter().filter(|v| v.model != used).count();
                 let consent = p.consent_at.unwrap_or_default().chars().take(10).collect::<String>();
-                Ok(PersonRow { id: p.id as i32, voiceprints: db.count(p.id)? as i32, consent: consent.into(), name: p.name.into(), notes: p.notes.into() })
+                Ok(PersonRow { id: p.id as i32, voiceprints: voiceprints.len() as i32, length: speech(&voiceprints).into(), sources: sources(&voiceprints).into(), consent: consent.into(), name: p.name.into(), notes: p.notes.into() })
             });
             let rows = rows.collect::<Result<Vec<_>>>()?;
+            w.set_unused_voiceprints(unused as i32);
             // Their place may be another one now
             let place = before.and_then(|b| rows.iter().position(|r| r.id == b.id));
             w.set_person(-1);
@@ -669,7 +761,7 @@ impl App {
         w.set_dialog_error("".into());
     }
 
-    /// The first start: suggests a model for this computer.
+    /// At the first start this suggests a model for this computer; later it shows what was chosen.
     pub fn open_setup(&self) {
         self.offer_settings();
         let w = &self.window;
@@ -677,7 +769,9 @@ impl App {
         w.set_setup_sizes(model(PROFILES.iter().map(|p| p.size(&config).into())));
         w.set_cores(setup::cores() as i32);
         w.set_recommended(setup::recommended().name.into());
-        w.set_profile(w.get_recommended());
+        let first = config.file.as_ref().is_some_and(|f| !f.exists());
+        let chosen = if first { Some(setup::recommended()) } else { Profile::of(&config) };
+        w.set_profile(chosen.map_or("", |p| p.name).into());
         w.set_dialog(Dialog::Setup);
     }
 
@@ -716,19 +810,7 @@ impl App {
         };
         set_language(&language);
         self.window.set_may_learn(may_learn);
-        let open = self.session();
-        self.refresh()?;
-        let place = open.and_then(|open| self.sessions.borrow().iter().position(|s| *s == open));
-        match place {
-            Some(i) => {
-                self.window.set_current(i as i32);
-                self.show(i); // the names in another language
-            }
-            None => {
-                self.pause();
-                self.window.set_current(-1);
-            }
-        }
+        self.reload()?; // also the names in another language
         self.find_missing()?;
         Ok(())
     }
@@ -863,9 +945,9 @@ fn changed(old: &Config, s: &Settings) -> Result<Config> {
     // Sliders give two places; what nobody moved stays exactly as it was
     let share = |old: f64, new: f32| if old as f32 == new { old } else { (f64::from(new) * 100.0).round() / 100.0 };
     let languages: Vec<String> = s.languages.split(',').map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect();
-    ensure!(!languages.is_empty(), "At least one language is needed, such as de");
+    ensure!(!languages.is_empty(), tr!("At least one language is needed, such as de", "Mindestens eine Sprache wird gebraucht, etwa de"));
     if let Some(unknown) = languages.iter().find(|l| !crate::asr::knows(l)) {
-        bail!("Unknown language: {unknown}");
+        bail!(tr!("Unknown language: {unknown}", "Unbekannte Sprache: {unknown}"));
     }
     let vocabulary = Vocabulary::parse(&s.vocabulary);
     let mut c = old.clone();
@@ -915,6 +997,25 @@ fn voiceprint(v: crate::voiceprints::Info, model: &str) -> VoiceprintRow {
     }
 }
 
+/// How much speech there is in voiceprints.
+fn speech(voiceprints: &[crate::voiceprints::Info]) -> String {
+    let seconds: f64 = voiceprints.iter().map(|v| v.seconds).sum();
+    if seconds < 60.0 { format!("{seconds:.0} s") } else { format!("{:.0} min", seconds / 60.0) }
+}
+
+/// Where voiceprints are from: the first three places, and how many more.
+fn sources(voiceprints: &[crate::voiceprints::Info]) -> String {
+    let mut all: Vec<String> = Vec::new();
+    for source in voiceprints.iter().filter_map(|v| v.source.as_ref()).map(|s| name_of(Path::new(s))) {
+        if !all.contains(&source) {
+            all.push(source);
+        }
+    }
+    let more = all.len().saturating_sub(3);
+    all.truncate(3);
+    all.join(", ") + &if more > 0 { format!(" (+{more})") } else { String::new() }
+}
+
 fn name_of(file: &Path) -> String {
     file.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
@@ -928,6 +1029,9 @@ fn row(session: &store::Info) -> SessionRow {
         when: when.map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default().into(),
         length: clock(session.seconds).into(),
         speakers: session.speakers as i32,
+        recorded: session.recorded,
+        refined: session.refined,
+        unfinished: session.unfinished,
     }
 }
 
@@ -949,19 +1053,28 @@ fn speakers(transcript: &Transcript) -> Vec<SpeakerRow> {
         name: name(transcript, &s.id),
         share: (100.0 * transcript.seconds_of(&s.id) / all.max(1e-9)).round() as i32,
         suggestion: s.suggestion.clone().unwrap_or_default().into(),
+        score: s.score.map(|score| format!("{score:.2}")).unwrap_or_default().into(),
     };
     transcript.speakers.iter().map(row).collect()
 }
 
 fn lines(transcript: &Transcript) -> Vec<Line> {
-    (0..transcript.segments.len()).map(|i| line(transcript, i)).collect()
+    let several = several_channels(transcript);
+    (0..transcript.segments.len()).map(|i| line(transcript, i, several)).collect()
 }
 
-/// A line, with its speaker unless that is the one before's.
-fn line(transcript: &Transcript, i: usize) -> Line {
+/// Microphone and computer were recorded apart.
+fn several_channels(transcript: &Transcript) -> bool {
+    transcript.segments.iter().any(|s| s.channel_id != transcript.segments[0].channel_id)
+}
+
+/// A line, with its speaker, and its channel if there are `several`, unless they are those of
+/// the one before.
+fn line(transcript: &Transcript, i: usize, several: bool) -> Line {
     let segment = &transcript.segments[i];
-    let before = i.checked_sub(1).and_then(|i| transcript.segments[i].speaker_id.as_ref());
-    let id = segment.speaker_id.as_ref().filter(|id| Some(*id) != before);
+    let before = i.checked_sub(1).map(|i| &transcript.segments[i]);
+    let id = segment.speaker_id.as_ref().filter(|id| Some(*id) != before.and_then(|b| b.speaker_id.as_ref()));
+    let channel = Some(&segment.channel_id).filter(|c| several && Some(*c) != before.map(|b| &b.channel_id));
     Line {
         id: segment.id.as_str().into(),
         selected: false,
@@ -969,6 +1082,7 @@ fn line(transcript: &Transcript, i: usize) -> Line {
         heading: id.is_some(),
         speaker: id.map(|id| name(transcript, id)).unwrap_or_default(),
         voice: id.map(|id| number(id)).unwrap_or_default(),
+        channel: channel.and_then(|c| [MICROPHONE, SYSTEM].iter().position(|name| name == c)).map_or(0, |i| i as i32 + 1),
         text: segment.text().into(),
     }
 }
@@ -995,6 +1109,23 @@ mod tests {
         for languages in ["", "xx", "german"] {
             assert!(changed(&c, &Settings { languages: languages.into(), ..settings(&c) }).is_err());
         }
+    }
+
+    #[test]
+    fn channels_are_shown_where_they_change() {
+        let segment = |channel: &str, speaker: &str| crate::model::Segment { t0: 0.0, t1: 1.0, words: Vec::new(), speaker_id: Some(speaker.into()), lang: None, channel_id: channel.into(), id: String::new() };
+        let shown = |segments: Vec<_>| lines(&Transcript::new(segments, Vec::new(), Default::default())).iter().map(|l| (l.heading, l.channel)).collect::<Vec<_>>();
+        assert_eq!(shown(vec![segment(MICROPHONE, "S1"), segment(MICROPHONE, "S2"), segment(SYSTEM, "S2"), segment(SYSTEM, "S3")]), [(true, 1), (true, 0), (false, 2), (true, 0)]);
+        assert_eq!(shown(vec![segment(MICROPHONE, "S1"), segment(MICROPHONE, "S2")]), [(true, 0), (true, 0)]);
+        assert!(shown(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn voiceprints_are_summed_up() {
+        let from = |source: &str, seconds| crate::voiceprints::Info { id: 1, model: "m".into(), seconds, kind: Kind::Unknown, source: Some(source.into()), created_at: String::new() };
+        let all = [from("/a/one.wav", 20.0), from("one.wav", 30.0), from("two", 50.0), from("three", 20.0), from("four", 60.0)];
+        assert_eq!((speech(&all[..2]), speech(&all)), ("50 s".into(), "3 min".into()));
+        assert_eq!((sources(&all), sources(&all[..1]), sources(&[])), ("one.wav, two, three (+1)".into(), "one.wav".into(), String::new()));
     }
 
     #[test]

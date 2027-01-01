@@ -12,6 +12,8 @@ export struct Line {
     speaker: string,
     // 1, 2, ...; 0: unknown
     voice: int,
+    // where it was heard, if that is to be shown: 1 microphone, 2 computer
+    channel: int,
     text: string,
     selected: bool,
 }
@@ -236,11 +238,21 @@ export component LiveView inherits VerticalLayout {
                         content := HorizontalLayout {
                             padding: 8px;
                             spacing: 14px;
-                            Text {
+                            VerticalLayout {
                                 width: 62px;
-                                text: line.time;
-                                color: Theme.muted;
-                                font-size: 12px;
+                                alignment: start;
+                                spacing: 2px;
+                                Text {
+                                    text: line.time;
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                }
+                                if line.channel > 0: Text {
+                                    text: Names.channel(line.channel);
+                                    color: Theme.muted;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
                             }
                             VerticalLayout {
                                 spacing: 2px;
@@ -261,8 +273,17 @@ export component LiveView inherits VerticalLayout {
                     }
                 }
                 VerticalLayout {
-                    for partial in root.partials: Rectangle {
+                    for partial[i] in root.partials: Rectangle {
                         height: partial == "" ? 0px : words.preferred-height + 8px;
+                        if partial != "" && root.partials.length > 1: Text {
+                            x: 8px;
+                            y: words.y + 2px;
+                            width: 70px;
+                            text: Names.channel(i + 1);
+                            color: Theme.muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
                         words := Text {
                             x: 84px;
                             width: parent.width - 92px;
@@ -292,6 +313,11 @@ export component LiveView inherits VerticalLayout {
                         font-size: 13px;
                         font-weight: 700;
                         overflow: elide;
+                    }
+                    if speaker.score != "": Text {
+                        text: @tr("Similarity {}", speaker.score);
+                        color: Theme.muted;
+                        font-size: 12px;
                     }
                     if speaker.suggestion != "": Text {
                         text: @tr("Is this {}?", speaker.suggestion);

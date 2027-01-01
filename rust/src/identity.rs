@@ -234,7 +234,7 @@ impl Exemplars {
         let vectors: Vec<&[f32]> = self.items.iter().map(|e| e.vector.as_slice()).collect();
         let mut data = npz::write(&vectors, &serde_json::to_string(&meta)?)?;
         if encrypt {
-            data = crypto::find()?.context("There is no key to encrypt the voices with")?.encrypt(&data)?;
+            data = crypto::find()?.context(tr!("There is no key to encrypt the voices with", "Es gibt keinen Schlüssel, um die Stimmen zu verschlüsseln"))?.encrypt(&data)?;
         }
         Self::forget(session)?;
         std::fs::write(session.join(if encrypt { EXEMPLARS_ENCRYPTED } else { EXEMPLARS }), data)?;
@@ -251,7 +251,7 @@ impl Exemplars {
         let read = || -> Result<Self> {
             let mut data = std::fs::read(&path)?;
             if encrypted {
-                data = crypto::find()?.context("The voices of this session are encrypted, and their key is not in this computer's keyring")?.decrypt(&data)?;
+                data = crypto::find()?.context(tr!("The voices of this session are encrypted, and their key is not in this computer's keyring", "Die Stimmen dieser Sitzung sind verschlüsselt, und ihr Schlüssel ist nicht im Schlüsselbund dieses Computers"))?.decrypt(&data)?;
             }
             let (vectors, meta) = npz::read(&data)?;
             let meta: Meta = serde_json::from_str(&meta)?;
@@ -314,7 +314,7 @@ struct Known {
 
 impl Matcher {
     fn new(db: &Voiceprints, model: &str, settings: &Speakers) -> Result<Self> {
-        ensure!(settings.match_threshold_low <= settings.match_threshold_high, "speakers.match_threshold_low is above match_threshold_high");
+        ensure!(settings.match_threshold_low <= settings.match_threshold_high, tr!("speakers.match_threshold_low is above match_threshold_high", "speakers.match_threshold_low liegt über match_threshold_high"));
         let all = db.of_model(model, None)?;
         let mut people = Vec::new();
         for p in db.persons()? {
@@ -484,8 +484,8 @@ impl Recogniser {
 /// Whether the voice of somebody could be stored, without changing anything.
 pub fn may_learn(db: &Voiceprints, name: &str, consent: bool, settings: &Speakers) -> Result<()> {
     may_store(settings)?;
-    ensure!(!name.trim().is_empty(), "The name is empty");
-    ensure!(consent || db.find(name.trim())?.is_some_and(|p| p.consent_at.is_some()), "Storing the voice of {name} needs their consent");
+    ensure!(!name.trim().is_empty(), tr!("The name is empty", "Der Name ist leer"));
+    ensure!(consent || db.find(name.trim())?.is_some_and(|p| p.consent_at.is_some()), tr!("Storing the voice of {name} needs their consent", "Um die Stimme von {name} zu speichern, ist die Zustimmung der Person nötig"));
     Ok(())
 }
 
@@ -499,13 +499,13 @@ fn enroll(db: &Voiceprints, name: &str, model: &str, samples: &[Sample], consent
             p.id
         }
         None if consent => db.add_person(name, true)?,
-        _ => bail!("Storing the voice of {name} needs their consent"),
+        _ => bail!(tr!("Storing the voice of {name} needs their consent", "Um die Stimme von {name} zu speichern, ist die Zustimmung der Person nötig")),
     };
     Ok((id, db.learn(id, model, samples, Some(source), settings.max_exemplars_per_person)?))
 }
 
 pub fn may_store(settings: &Speakers) -> Result<()> {
-    ensure!(settings.store_voiceprints, "Storing voiceprints is turned off in the settings (speakers.store_voiceprints)");
+    ensure!(settings.store_voiceprints, tr!("Storing voiceprints is turned off in the settings (speakers.store_voiceprints)", "Das Speichern von Stimmabdrücken ist in den Einstellungen ausgeschaltet (speakers.store_voiceprints)"));
     Ok(())
 }
 
@@ -522,7 +522,7 @@ pub fn enroll_recording(db: &Voiceprints, name: &str, samples: &[f32], source: &
         .collect();
     let least = (MIN_PIECE * SAMPLE_RATE as f64) as usize;
     let pieces: Vec<&[f32]> = speech.chunks((PIECE * SAMPLE_RATE as f64) as usize).filter(|c| c.len() >= least).collect();
-    ensure!(!pieces.is_empty(), "Not enough speech: it takes at least 3 seconds");
+    ensure!(!pieces.is_empty(), tr!("Not enough speech: it takes at least 3 seconds", "Zu wenig Sprache: Es braucht mindestens 3 Sekunden"));
     let (embedder, kind) = (Embedder::new(&config.speakers)?, Kind::of(&pieces));
     let learn = pieces.iter().map(|c| Ok(Sample { vector: embedder.embed(c)?, seconds: c.len() as f64 / SAMPLE_RATE as f64, kind })).collect::<Result<Vec<_>>>()?;
     Ok(enroll(db, name, &config.speakers.embedding_model, &learn, consent, &config.speakers, source)?.1)
@@ -532,10 +532,10 @@ pub fn enroll_recording(db: &Voiceprints, name: &str, samples: &[f32], source: &
 /// that fails. Returns how many voiceprints are new.
 pub fn name_speaker(session: &Path, speaker: &str, name: &str, consent: bool, config: &Config, db: Option<&Voiceprints>) -> Result<usize> {
     let name = name.trim();
-    ensure!(!name.is_empty(), "The name is empty");
+    ensure!(!name.is_empty(), tr!("The name is empty", "Der Name ist leer"));
     let path = store::transcript_path(session);
     let mut transcript = Transcript::load(&path)?;
-    let index = transcript.speakers.iter().position(|s| s.id == speaker).ok_or_else(|| anyhow!("There is no speaker {speaker} in this session"))?;
+    let index = transcript.speakers.iter().position(|s| s.id == speaker).ok_or_else(|| anyhow!(tr!("There is no speaker {speaker} in this session", "Es gibt keinen Sprecher {speaker} in dieser Sitzung")))?;
     let (mut person, mut added) = (None, 0);
     if let Some(db) = db {
         may_store(&config.speakers)?;
@@ -545,9 +545,9 @@ pub fn name_speaker(session: &Path, speaker: &str, name: &str, consent: bool, co
             exemplars.save(session, db.cipher()?.is_some())?;
         }
         let own = exemplars.of(speaker);
-        ensure!(!own.is_empty(), "{speaker} has no 3 seconds of speech without others talking");
+        ensure!(!own.is_empty(), tr!("{speaker} has no 3 seconds of speech without others talking", "{speaker} spricht nirgends 3 Sekunden, ohne dass andere reden"));
         let (keep, share) = consistent(&own.iter().map(|e| e.vector.as_slice()).collect::<Vec<_>>());
-        ensure!(share >= MIN_CONSISTENT, "{speaker} does not sound like one person: probably two voices were taken for one");
+        ensure!(share >= MIN_CONSISTENT, tr!("{speaker} does not sound like one person: probably two voices were taken for one", "{speaker} klingt nicht nach einer Person: Wahrscheinlich wurden zwei Stimmen für eine gehalten"));
         let samples: Vec<Sample> = keep.iter().map(|i| own[*i]).map(|e| Sample { vector: e.vector.clone(), seconds: e.seconds, kind: e.kind }).collect();
         let source = session.file_name().unwrap_or_default().to_string_lossy();
         let (id, n) = enroll(db, name, &exemplars.model, &samples, consent, &config.speakers, &source)?;
@@ -597,8 +597,11 @@ pub fn identify_session(session: &Path, config: &Config, db: &Voiceprints) -> Re
 pub fn summary(matches: &[(String, Match)]) -> Vec<String> {
     let line = |(speaker, m): &(String, Match)| {
         let (_, name) = m.person.as_ref()?;
-        let verb = if m.decision == Decision::Known { "is" } else { "might be" };
-        Some(format!("{speaker} {verb} {name} (score {:.2})", m.score))
+        Some(if m.decision == Decision::Known {
+            tr!("{speaker} is {name} (score {:.2})", "{speaker} ist {name} (Ähnlichkeit {:.2})", m.score)
+        } else {
+            tr!("{speaker} might be {name} (score {:.2})", "{speaker} könnte {name} sein (Ähnlichkeit {:.2})", m.score)
+        })
     };
     matches.iter().filter_map(line).collect()
 }

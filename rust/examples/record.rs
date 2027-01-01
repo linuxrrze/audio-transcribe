@@ -1,7 +1,8 @@
 //! Records in the real window and saves screenshots of it, with throwaway sessions and no
 //! known people: from a file at the speed of a recording, or from the devices that are chosen
 //! by default (`both`), for which something has to play. Names the first speaker meanwhile and
-//! has their voice learnt. TX_MODEL: another Whisper model than `small`.
+//! has their voice learnt. TX_MODEL: another Whisper model than `small`. TX_QUIT: closes the
+//! window instead of stopping the recording.
 //!
 //!     xvfb-run -a cargo run --release --features gui --example record -- talk.wav|both seconds out-dir
 
@@ -9,9 +10,11 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model, Timer, TimerMode};
 use transcribe::config::Config;
 use transcribe::gui::{App, Dialog, LiveState};
+use transcribe::store;
 
 fn save(app: &App, path: &Path) {
     let picture = app.window.window().take_snapshot().expect("snapshot");
@@ -69,6 +72,14 @@ fn main() {
             4 if after(seconds.saturating_sub(12)) => {
                 save(&a, &out.join("recording.png"));
                 w.get_live_lines().iter().for_each(|l| println!("{} {:8} {}", l.time, l.speaker, l.text));
+                if std::env::var_os("TX_QUIT").is_some() {
+                    w.window().dispatch_event(WindowEvent::CloseRequested);
+                    assert!(w.get_dialog() == Dialog::Quit && w.get_quit_what() == 0);
+                    save(&a, &out.join("quit.png"));
+                    w.invoke_quit();
+                    step.set(8);
+                    return;
+                }
                 w.invoke_stop_live();
                 next();
             }
@@ -92,4 +103,12 @@ fn main() {
         }
     });
     slint::run_event_loop().expect("event loop");
+    if std::env::var_os("TX_QUIT").is_some() {
+        app.end_live(); // as after the real app's loop
+        let all = store::list(sessions.path());
+        let (info, recording) = (store::info(&all[0]).expect("session"), store::recording(&all[0]).expect("recording"));
+        println!("left: {} speakers, {:.1} s, of which {:.1} s recorded", info.speakers, info.seconds, recording[0].1.len() as f64 / 16_000.0);
+        assert!(all.len() == 1 && info.recorded && !info.unfinished && !info.refined && info.speakers > 0);
+        assert!((recording[0].1.len() as f64 / 16_000.0 - info.seconds).abs() < 3.0);
+    }
 }

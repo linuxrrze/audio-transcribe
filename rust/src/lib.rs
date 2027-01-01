@@ -1,6 +1,9 @@
 //! Local transcription with speaker identification: the Rust port of the Python app in
 //! `../src/transcribe`. Both use the same configuration, model folder and session format.
 
+#[macro_use]
+pub mod lang;
+
 pub mod align;
 pub mod asr;
 pub mod audio;
@@ -37,7 +40,7 @@ pub fn check_processor() -> anyhow::Result<()> {
     #[cfg(target_arch = "x86_64")]
     {
         let has = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") && is_x86_feature_detected!("bmi2");
-        anyhow::ensure!(has, "This computer's processor is too old for Transcribe: it has no AVX2.");
+        anyhow::ensure!(has, tr!("This computer's processor is too old for Transcribe: it has no AVX2.", "Der Prozessor dieses Computers ist zu alt für Transcribe: Er hat kein AVX2."));
     }
     Ok(())
 }

@@ -9,7 +9,7 @@ use regex::Regex;
 use crate::model::Word;
 
 /// Hint words compete with the previous text for Whisper's 223 tokens of prompt.
-const MAX_HINT_CHARS: usize = 600;
+pub const MAX_HINT_CHARS: usize = 600;
 
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w[\w'-]*").unwrap());
 static TRAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\w']*$").unwrap());
@@ -48,18 +48,34 @@ impl Vocabulary {
 
     /// The terms and the targets of the corrections, as far as they fit.
     pub fn hints(&self) -> Option<String> {
-        let (mut out, mut size): (Vec<&str>, usize) = (Vec::new(), 0);
+        let (words, fitting) = self.hint_words();
+        (fitting > 0).then(|| words[..fitting].join(", "))
+    }
+
+    /// The words Whisper should know, and how many of them fit.
+    pub fn hint_words(&self) -> (Vec<&str>, usize) {
+        let mut words: Vec<&str> = Vec::new();
         for term in self.terms.iter().chain(self.corrections.values()) {
-            if out.contains(&term.as_str()) {
-                continue;
+            if !words.contains(&term.as_str()) {
+                words.push(term);
             }
-            size += term.chars().count() + 2;
-            if size > MAX_HINT_CHARS {
-                break;
-            }
-            out.push(term);
         }
-        (!out.is_empty()).then(|| out.join(", "))
+        let size = words.iter().scan(0, |size, word| {
+            *size += word.chars().count() + 2;
+            Some(*size)
+        });
+        let fitting = size.take_while(|size| *size <= MAX_HINT_CHARS).count();
+        (words, fitting)
+    }
+
+    /// Adds what the other one has; its corrections replace those of the same words.
+    pub fn add(&mut self, other: Self) {
+        for term in other.terms {
+            if !self.terms.contains(&term) {
+                self.terms.push(term);
+            }
+        }
+        self.corrections.extend(other.corrections);
     }
 
     /// Applies the corrections; matching words become one word with their time span.
@@ -102,6 +118,17 @@ impl Vocabulary {
 mod tests {
     use super::*;
     use crate::align::tests::word;
+
+    #[test]
+    fn vocabularies_are_joined_and_hints_counted() {
+        let mut v = Vocabulary::parse("Justus\nFan Fress -> Fentriss");
+        v.add(Vocabulary::parse("Peter, Justus\nFan Fress -> Fendriss\nBop -> Bob"));
+        assert_eq!(v.to_text(), "Justus\nPeter\nBop -> Bob\nFan Fress -> Fendriss");
+        assert_eq!(v.hint_words(), (vec!["Justus", "Peter", "Bob", "Fendriss"], 4));
+        let long = Vocabulary::parse(&(0..200).map(|i| format!("word{i:03}\n")).collect::<String>());
+        assert_eq!((long.hint_words().0.len(), long.hint_words().1), (200, MAX_HINT_CHARS / 9));
+        assert_eq!(long.hints().unwrap().split(", ").count(), MAX_HINT_CHARS / 9);
+    }
 
     #[test]
     fn the_text_form_is_read_and_written() {

@@ -20,7 +20,7 @@ required-features = ["gui"]
 [features]
 default = []
 # The desktop app, `tx gui`
-gui = ["dep:slint", "dep:slint-build", "dep:rfd", "dep:sys-locale"]
+gui = ["dep:slint", "dep:slint-build", "dep:rfd"]
 # whisper.cpp on the GPU
 vulkan = ["whisper-rs/vulkan"]
 metal = ["whisper-rs/metal"]
@@ -64,7 +64,7 @@ base64 = "0.23.1"
 cpal = "0.18.2"
 ctrlc = { version = "3.5", features = ["termination"] }
 toml_edit = "0.25.22"
-sys-locale = { version = "0.3", optional = true }
+sys-locale = "0.3"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 hmac = "0.13"

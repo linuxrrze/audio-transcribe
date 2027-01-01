@@ -8,7 +8,7 @@ use clap::Subcommand;
 use transcribe::config::Config;
 use transcribe::live::capture::{record_for, Source};
 use transcribe::voiceprints::{Person, Voiceprints};
-use transcribe::{audio, identity, models};
+use transcribe::{audio, identity, lang, models};
 
 use crate::sessions_cli::find;
 
@@ -87,11 +87,11 @@ pub enum SpeakersCommand {
 }
 
 fn from_microphone(seconds: f64, device: Option<String>) -> Result<Vec<f32>> {
-    eprintln!("Recording for {seconds:.0} seconds: please speak as usual.");
+    eprintln!("{}", tr!("Recording for {seconds:.0} seconds: please speak as usual.", "Aufnahme für {seconds:.0} Sekunden: Bitte sprechen Sie wie gewohnt."));
     let terminal = std::io::stderr().is_terminal();
     let samples = record_for(&Source::Microphone(device), seconds, |share, level| {
         if terminal {
-            eprint!("\r\x1b[K{} {:.0} s left", crate::live_cli::small_meter(level), seconds * (1.0 - share));
+            eprint!("\r\x1b[K{} {}", crate::live_cli::small_meter(level), tr!("{:.0} s left", "noch {:.0} s", seconds * (1.0 - share)));
             std::io::stderr().flush()?;
         }
         Ok(())
@@ -105,21 +105,21 @@ fn from_microphone(seconds: f64, device: Option<String>) -> Result<Vec<f32>> {
 pub fn run(command: SpeakersCommand, db: Option<PathBuf>) -> Result<()> {
     let config = Config { voiceprints: db, ..Config::load()? };
     let db = Voiceprints::of(&config)?;
-    let person = |name: &str| -> Result<Person> { db.find(name)?.with_context(|| format!("Unknown person: {name}")) };
+    let person = |name: &str| -> Result<Person> { db.find(name)?.with_context(|| tr!("Unknown person: {name}", "Unbekannte Person: {name}")) };
     match command {
         SpeakersCommand::List => {
             for p in db.persons()? {
-                let consent = p.consent_at.as_deref().and_then(|c| c.get(..10)).map_or("no consent".into(), |day| format!("agreed {day}"));
-                println!("{:24} {:3} voiceprints  {consent}", p.name, db.count(p.id)?);
+                let consent = p.consent_at.as_deref().and_then(|c| c.get(..10)).map_or_else(|| tr!("no consent", "keine Zustimmung"), |day| tr!("agreed {day}", "zugestimmt {day}"));
+                println!("{}", tr!("{:24} {:3} voiceprints  {consent}", "{:24} {:3} Stimmabdrücke  {consent}", p.name, db.count(p.id)?));
             }
         }
         SpeakersCommand::Name { session, speaker, name, consent, no_enroll } => {
             let added = identity::name_speaker(&find(&session)?, &speaker, &name, consent, &config, (!no_enroll).then_some(&db))?;
-            println!("{speaker} is now {name}; {added} new voiceprints");
+            println!("{}", tr!("{speaker} is now {name}; {added} new voiceprints", "{speaker} ist jetzt {name}; {added} neue Stimmabdrücke"));
         }
         SpeakersCommand::Add { name, consent } => {
             db.add_person(&name, consent)?;
-            println!("{} added", name.trim());
+            println!("{}", tr!("{} added", "{} hinzugefügt", name.trim()));
         }
         SpeakersCommand::Enroll { name, file, record, input, consent } => {
             // Nobody is to speak for nothing
@@ -130,40 +130,40 @@ pub fn run(command: SpeakersCommand, db: Option<PathBuf>) -> Result<()> {
                 (None, seconds) => (from_microphone(seconds.unwrap_or(20).into(), input)?, "mic".into()),
             };
             let added = identity::enroll_recording(&db, &name, &samples, &source, consent, &config)?;
-            println!("{name}: {added} new voiceprints");
+            println!("{}", tr!("{name}: {added} new voiceprints", "{name}: {added} neue Stimmabdrücke"));
         }
         SpeakersCommand::Identify { session } => {
             for s in identity::identify_session(&find(&session)?, &config, &db)?.speakers {
-                let suggestion = s.suggestion.map(|name| format!("  perhaps {name}")).unwrap_or_default();
-                let score = s.score.map(|score| format!("  score {score:.2}")).unwrap_or_default();
-                println!("{:4} {}{suggestion}{score}", s.id, s.label);
+                let suggestion = s.suggestion.map(|name| tr!("  perhaps {name}", "  vielleicht {name}")).unwrap_or_default();
+                let score = s.score.map(|score| tr!("  score {score:.2}", "  Ähnlichkeit {score:.2}")).unwrap_or_default();
+                println!("{:4} {}{suggestion}{score}", s.id, lang::label(&s.label));
             }
         }
         SpeakersCommand::Consent { name, revoke } => {
             db.set_consent(person(&name)?.id, !revoke)?;
-            println!("{}", if revoke { format!("Consent withdrawn, voiceprints of {name} deleted") } else { format!("Consent of {name} recorded") });
+            println!("{}", if revoke { tr!("Consent withdrawn, voiceprints of {name} deleted", "Zustimmung widerrufen, Stimmabdrücke von {name} gelöscht") } else { tr!("Consent of {name} recorded", "Zustimmung von {name} eingetragen") });
         }
         SpeakersCommand::Rename { old, new } => db.rename(person(&old)?.id, &new)?,
         SpeakersCommand::Merge { keep, drop } => db.merge(person(&keep)?.id, person(&drop)?.id)?,
         SpeakersCommand::Delete { name, yes } => {
             let p = person(&name)?;
             if !yes {
-                ensure!(std::io::stdin().is_terminal(), "Use --yes to delete without being asked");
-                eprint!("Delete {name} and all voiceprints? [y/N] ");
+                ensure!(std::io::stdin().is_terminal(), tr!("Use --yes to delete without being asked", "Mit --yes wird ohne Rückfrage gelöscht"));
+                eprint!("{} ", tr!("Delete {name} and all voiceprints? [y/N]", "{name} und alle Stimmabdrücke löschen? [j/N]"));
                 std::io::stderr().flush()?;
                 let mut answer = String::new();
                 std::io::stdin().read_line(&mut answer)?;
-                if !answer.trim().eq_ignore_ascii_case("y") {
-                    bail!("Nothing deleted");
+                if crate::setup_cli::means_yes(&answer) != Some(true) {
+                    bail!(tr!("Nothing deleted", "Nichts gelöscht"));
                 }
             }
             db.delete(p.id)?;
-            println!("{name} deleted");
+            println!("{}", tr!("{name} deleted", "{name} gelöscht"));
         }
-        SpeakersCommand::Export { out, names } => println!("{} voiceprints written", db.export(&out, &names)?),
+        SpeakersCommand::Export { out, names } => println!("{}", tr!("{} voiceprints written", "{} Stimmabdrücke geschrieben", db.export(&out, &names)?)),
         SpeakersCommand::Import { file } => {
             let (people, added) = db.import(&file, config.speakers.max_exemplars_per_person)?;
-            println!("{people} people, {added} new voiceprints");
+            println!("{}", tr!("{people} people, {added} new voiceprints", "{people} Personen, {added} neue Stimmabdrücke"));
         }
     }
     Ok(())

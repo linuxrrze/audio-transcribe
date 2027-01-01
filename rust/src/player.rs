@@ -74,7 +74,7 @@ impl Player {
             self.seek(0.0);
         }
         self.shared.failed.store(false, Ordering::Relaxed);
-        let device = cpal::default_host().default_output_device().ok_or_else(|| anyhow!("There is no sound output"))?;
+        let device = cpal::default_host().default_output_device().ok_or_else(|| anyhow!(tr!("There is no sound output", "Es gibt keine Tonausgabe")))?;
         let config = device.default_output_config()?;
         let stream = match config.sample_format() {
             SampleFormat::F32 => self.stream::<f32>(&device, config.into()),
@@ -82,7 +82,7 @@ impl Player {
             SampleFormat::U16 => self.stream::<u16>(&device, config.into()),
             SampleFormat::I32 => self.stream::<i32>(&device, config.into()),
             SampleFormat::U8 => self.stream::<u8>(&device, config.into()),
-            other => bail!("The sound output wants an unknown format ({other})"),
+            other => bail!(tr!("The sound output wants an unknown format ({other})", "Die Tonausgabe verlangt ein unbekanntes Format ({other})")),
         }?;
         stream.play()?;
         self.stream = Some(stream);

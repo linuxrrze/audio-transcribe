@@ -22,7 +22,7 @@ pub struct Edit {
 
 /// Gives lines to a speaker of the transcript.
 pub fn assign(t: &mut Transcript, segments: &[String], speaker: &str) -> Result<Edit> {
-    ensure!(t.speakers.iter().any(|s| s.id == speaker), "There is no speaker {speaker}");
+    ensure!(t.speakers.iter().any(|s| s.id == speaker), tr!("There is no speaker {speaker}", "Es gibt keinen Sprecher {speaker}"));
     let mut edit = Edit::default();
     for segment in t.segments.iter_mut().filter(|s| segments.contains(&s.id)) {
         segment.speaker_id = Some(speaker.into());
@@ -36,7 +36,7 @@ pub fn assign(t: &mut Transcript, segments: &[String], speaker: &str) -> Result<
 /// Gives lines to somebody new.
 pub fn assign_new(t: &mut Transcript, segments: &[String], name: &str) -> Result<Edit> {
     let name = name.trim();
-    ensure!(!name.is_empty(), "The name is empty");
+    ensure!(!name.is_empty(), tr!("The name is empty", "Der Name ist leer"));
     let id = free_speaker(t.speakers.iter().map(|s| s.id.as_str()));
     t.speakers.push(Speaker { id: id.clone(), label: name.into(), person_id: None, confirmed: true, suggestion: None, score: None });
     assign(t, segments, &id)
@@ -48,9 +48,9 @@ pub(crate) fn free_speaker<'a>(ids: impl Iterator<Item = &'a str>) -> String {
 
 /// `drop` is the same person as `keep`.
 pub fn join(t: &mut Transcript, keep: &str, drop: &str) -> Result<Edit> {
-    ensure!(keep != drop, "These are the same speaker");
+    ensure!(keep != drop, tr!("These are the same speaker", "Das ist derselbe Sprecher"));
     for id in [keep, drop] {
-        ensure!(t.speakers.iter().any(|s| s.id == id), "There is no speaker {id}");
+        ensure!(t.speakers.iter().any(|s| s.id == id), tr!("There is no speaker {id}", "Es gibt keinen Sprecher {id}"));
     }
     t.merge_speakers(keep, drop);
     Ok(Edit { joined: Some((drop.into(), keep.into())), ..Default::default() })
@@ -65,7 +65,7 @@ fn drop_unused_speakers(t: &mut Transcript) {
 /// Replaces a line's text. Each line of `text` becomes one of its own; without any text the
 /// line is deleted. Words that stay keep their times.
 pub fn set_text(t: &mut Transcript, id: &str, text: &str) -> Result<Edit> {
-    let index = t.segments.iter().position(|s| s.id == id).with_context(|| format!("There is no line {id}"))?;
+    let index = t.segments.iter().position(|s| s.id == id).with_context(|| tr!("There is no line {id}", "Es gibt keine Zeile {id}"))?;
     let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split_whitespace().collect()).filter(|l: &Vec<_>| !l.is_empty()).collect();
     let old = t.segments.remove(index);
     if lines.is_empty() {

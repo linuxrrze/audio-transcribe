@@ -5,7 +5,9 @@ use std::io::{IsTerminal, Write};
 use anyhow::{bail, Result};
 use transcribe::config::Config;
 use transcribe::setup::{self, Profile, PROFILES};
-use transcribe::models;
+use transcribe::{lang, models};
+
+use crate::german;
 
 #[derive(clap::Args)]
 pub struct SetupArgs {
@@ -15,7 +17,7 @@ pub struct SetupArgs {
     /// Spoken languages, separated by commas
     #[arg(short, long, value_delimiter = ',')]
     lang: Option<Vec<String>>,
-    /// Language of the window
+    /// Language of the program
     #[arg(long, value_parser = ["auto", "en", "de"])]
     ui_language: Option<String>,
     /// Store voiceprints and recognise known people
@@ -42,7 +44,7 @@ fn ask<T>(question: &str, usual: &str, accept: impl Fn(&str) -> Option<T>) -> Re
         std::io::stderr().flush()?;
         let mut answer = String::new();
         if std::io::stdin().read_line(&mut answer)? == 0 {
-            bail!("Nothing changed");
+            bail!(tr!("Nothing changed", "Nichts geändert"));
         }
         let answer = answer.trim();
         if let Some(value) = accept(if answer.is_empty() { usual } else { answer }) {
@@ -52,11 +54,17 @@ fn ask<T>(question: &str, usual: &str, accept: impl Fn(&str) -> Option<T>) -> Re
 }
 
 fn yes_or_no(question: &str, usual: bool) -> Result<bool> {
-    ask(&format!("{question} (y/n)"), if usual { "y" } else { "n" }, |a| match a.to_lowercase().as_str() {
-        "y" | "yes" => Some(true),
-        "n" | "no" => Some(false),
+    let (choice, yes) = if lang::german() { ("j/n", "j") } else { ("y/n", "y") };
+    ask(&format!("{question} ({choice})"), if usual { yes } else { "n" }, means_yes)
+}
+
+/// None: neither yes nor no, in any of the languages.
+pub fn means_yes(answer: &str) -> Option<bool> {
+    match answer.trim().to_lowercase().as_str() {
+        "y" | "yes" | "j" | "ja" => Some(true),
+        "n" | "no" | "nein" => Some(false),
         _ => None,
-    })
+    }
 }
 
 fn languages(text: &str) -> Option<Vec<String>> {
@@ -72,17 +80,17 @@ pub fn run(args: SetupArgs) -> Result<()> {
     let profile = match args.profile {
         Some(name) => Profile::find(&name),
         None if asking => {
-            eprintln!("This computer has {} processor cores.", setup::cores());
+            eprintln!("{}", tr!("This computer has {} processor cores.", "Dieser Computer hat {} Prozessorkerne.", setup::cores()));
             if !first {
-                eprintln!("  0  as it is ({})", config.asr.model);
+                eprintln!("{}", tr!("  0  as it is ({})", "  0  wie es ist ({})", config.asr.model));
             }
             for (i, p) in PROFILES.iter().enumerate() {
-                let mark = if p == recommended { " (recommended)" } else { "" };
-                eprintln!("  {}  {:9} {}, {}{mark}", i + 1, p.name, p.about, p.size(&config));
+                let mark = if p == recommended { tr!(" (recommended)", " (empfohlen)") } else { String::new() };
+                eprintln!("  {}  {:9} {}, {}{mark}", i + 1, p.name, german::text(p.about), p.size(&config));
             }
             let usual = if first { Some(recommended) } else { Profile::of(&config) };
             let usual = usual.and_then(|u| PROFILES.iter().position(|p| p == u)).map_or(0, |i| i + 1);
-            ask("Models", &usual.to_string(), |a| match a.parse::<usize>() {
+            ask(&tr!("Models", "Modelle"), &usual.to_string(), |a| match a.parse::<usize>() {
                 Ok(0) if !first => Some(None),
                 Ok(n) if (1..=PROFILES.len()).contains(&n) => Some(Some(&PROFILES[n - 1])),
                 _ => None,
@@ -94,22 +102,23 @@ pub fn run(args: SetupArgs) -> Result<()> {
     match args.lang {
         Some(lang) => match languages(&lang.join(",")) {
             Some(all) => config.asr.languages = all,
-            None => bail!("Unknown language among {}", lang.join(", ")),
+            None => bail!(tr!("Unknown language among {}", "Unbekannte Sprache in {}", lang.join(", "))),
         },
-        None if asking => config.asr.languages = ask("Spoken languages, such as de,en", &config.asr.languages.join(","), languages)?,
+        None if asking => config.asr.languages = ask(&tr!("Spoken languages, such as de,en", "Gesprochene Sprachen, etwa de,en"), &config.asr.languages.join(","), languages)?,
         None => {}
     }
     match args.ui_language {
         Some(language) => config.ui.language = language,
-        None if asking => config.ui.language = ask("Language of the window (auto, en, de)", &config.ui.language.clone(), |a| ["auto", "en", "de"].contains(&a).then(|| a.to_string()))?,
+        None if asking => config.ui.language = ask(&tr!("Language of the program (auto, en, de)", "Sprache des Programms (auto, en, de)"), &config.ui.language.clone(), |a| ["auto", "en", "de"].contains(&a).then(|| a.to_string()))?,
         None => {}
     }
+    lang::set(&config.ui.language);
     let store = match (args.voiceprints, args.no_voiceprints) {
         (true, _) => Some(true),
         (_, true) => Some(false),
         _ if asking => {
-            eprintln!("Voiceprints are biometric data: they stay on this computer, need the person's consent and can be deleted at any time.");
-            Some(yes_or_no("Store voiceprints and recognise known people?", config.speakers.store_voiceprints)?)
+            eprintln!("{}", tr!("Voiceprints are biometric data: they stay on this computer, need the person's consent and can be deleted at any time.", "Stimmabdrücke sind biometrische Daten: Sie bleiben auf diesem Computer, brauchen die Zustimmung der Person und lassen sich jederzeit löschen."));
+            Some(yes_or_no(&tr!("Store voiceprints and recognise known people?", "Stimmabdrücke speichern und bekannte Personen erkennen?"), config.speakers.store_voiceprints)?)
         }
         _ => None,
     };
@@ -117,23 +126,23 @@ pub fn run(args: SetupArgs) -> Result<()> {
         (config.speakers.store_voiceprints, config.speakers.identify_known) = (store, store);
     }
     config.save()?;
-    config.file.iter().for_each(|f| eprintln!("Saved in {}", f.display()));
+    config.file.iter().for_each(|f| eprintln!("{}", tr!("Saved in {}", "Gespeichert in {}", f.display())));
 
     let missing = models::missing(&config, true)?;
     if missing.is_empty() {
-        eprintln!("All models are there.");
+        eprintln!("{}", tr!("All models are there.", "Alle Modelle sind da."));
         return Ok(());
     }
     let size = models::total_size(&missing).map(|s| format!(" ({s})")).unwrap_or_default();
     let now = match (args.download, args.no_download) {
         (true, _) => true,
         (_, true) => false,
-        _ => !asking || yes_or_no(&format!("Download {} models now{size}?", missing.len()), true)?,
+        _ => !asking || yes_or_no(&tr!("Download {} models now{size}?", "{} Modelle jetzt herunterladen{size}?", missing.len()), true)?,
     };
     if now {
         crate::download(&missing)
     } else {
-        eprintln!("They are downloaded when they are needed, or by tx models download.");
+        eprintln!("{}", tr!("They are downloaded when they are needed, or by tx models download.", "Sie werden heruntergeladen, wenn sie gebraucht werden, oder mit tx models download."));
         Ok(())
     }
 }

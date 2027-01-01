@@ -35,7 +35,7 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | `cryptography` (Fernet), `keyring` | the same format with `aes`, `cbc`, `hmac`, and the same entry in the keyring (`secret-service`, `keyring`), `crypto.rs` |
 | `live/`, `asr/streaming.py`, `speakers/live_tracker.py` | `live/` |
 | PySide6 | Slint, `gui.rs` and `ui/`; playing: `cpal`, `player.rs` |
-| gettext | Slint's bundled translations, `lang/` |
+| gettext | Slint's bundled translations, `lang/`; elsewhere both texts side by side in `tr!`, `lang.rs`, and the command line's help in `german.rs` |
 
 ## Status
 
@@ -44,8 +44,10 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | Transcribing files: speakers, languages, second speaker pass, vocabulary | works |
 | Sessions (same format); export as txt, md, srt, vtt, json | works |
 | Transcribing a session again (`tx refine`, and in the window); sessions with several channels | works |
-| Window: sessions, transcribing a file, English and German | works |
-| Window: correcting text and speakers, joining speakers, vocabulary, settings | works |
+| Window: sessions, transcribing a file | works; ✓ after a title: transcribed once more, ●: recorded |
+| English and German: window, command line, messages; `TRANSCRIBE_LANG` | works; messages about wrong arguments and from libraries are English |
+| Window: asks before it closes while something is recorded, transcribed, downloaded or saved | works; a recording is stopped properly then |
+| Window: correcting text and speakers, joining speakers, vocabulary (also import and export), settings, setting up again | works |
 | Window: playing, following the line that is heard | works with ALSA's file output; not heard on a real sound card yet |
 | First-run setup in the window and as `tx setup`: models for the computer, languages | works |
 | Window: known people: add, rename, join, consent, notes, single voiceprints, delete, learn from a recording, import and export | works |
@@ -62,7 +64,7 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | – one application on macOS | written, not tried at all |
 | A recording that was interrupted | all but the last 10 seconds are there; `tx refine` completes the session |
 | Debian package | works on Ubuntu 26.04; the workflow tries it on Debian 13 and Ubuntu 24.04, too |
-| ZIP files for Windows and macOS | written; the code compiles for both, but neither was built or started yet |
+| ZIP files for Windows and macOS | the workflow builds both, opens the window and transcribes a sentence on clean systems |
 
 First comparison, both with whisper.cpp `small` on the CPU. One short recording each: enough
 to see that nothing is broken, not to rank them.
@@ -98,10 +100,10 @@ The condition for taking its place. Compared command by command and dialog by di
 
 | | |
 |---|---|
-| Evidence | the benchmark suite has not run on this version; live recording was not tried with real devices, nor one application on macOS |
-| Graphics cards | the features exist but were never tried, and the packages are for the processor only |
+| Evidence | the benchmark suite (`benchmarks/suite.py`) has not run completely yet; live recording was not tried with real devices, nor one application on macOS |
+| Graphics cards | the features `vulkan`, `metal` and `cuda` exist but were never tried, and the packages are for the processor only |
+| Releases | nothing is released, and the APT repository has only the Python app |
 | Keyring | on KDE the Python app may keep its key in KWallet, which is not read here: give it in `TRANSCRIBE_VOICEPRINT_KEY` |
-| Language | the command line speaks only English; the window German, too |
 | Other speech recognition | `--engine` and `tx plugins`: there is only whisper.cpp |
 
 Some options have other names than there, see `tx help`. Turning encryption on encrypts new
@@ -125,7 +127,7 @@ as fast as a build for this one processor (18.0 to 18.2 s for the dialogue, both
 
 ## Next steps
 
-1. The benchmark suite on both versions, and recording with real devices, to decide about switching.
+1. The whole benchmark suite, graphics cards, and recording with real devices, to decide about switching.
 2. With the benchmark: encode less also for files. That would make the transcription after a
    recording much faster, which has many short pieces if people change the language.
 

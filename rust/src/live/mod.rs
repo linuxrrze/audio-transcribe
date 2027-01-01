@@ -133,8 +133,8 @@ impl Control {
 /// folder.
 pub fn run(plan: &Plan, config: &Config, control: &Control, inbox: Inbox, mut report: impl FnMut(Event)) -> Result<PathBuf> {
     let Inbox(inbox) = inbox;
-    ensure!(!plan.sources.is_empty(), "There is nothing to record");
-    ensure!(!config.asr.languages.is_empty(), "asr.languages is empty");
+    ensure!(!plan.sources.is_empty(), tr!("There is nothing to record", "Es gibt nichts aufzunehmen"));
+    ensure!(!config.asr.languages.is_empty(), tr!("asr.languages is empty", "asr.languages ist leer"));
     // The sound is kept while the models load
     let mut captures = Vec::new();
     for (i, (_, source)) in plan.sources.iter().enumerate() {
@@ -203,7 +203,7 @@ pub fn run(plan: &Plan, config: &Config, control: &Control, inbox: Inbox, mut re
         // Nothing but what this made: no recording, an empty transcript
         std::fs::remove_file(dir.join(store::LIVE_TRANSCRIPT))?;
         std::fs::remove_dir(&dir)?;
-        bail!("Nothing was recorded. {}", problems.join(" "));
+        bail!(tr!("Nothing was recorded. {}", "Nichts wurde aufgenommen. {}", problems.join(" ")));
     }
     // Names that were given at the last moment
     let mut transcript = live.transcript;
@@ -240,12 +240,14 @@ fn complete(
             };
             progress(Stage::Diarize, 0.0)?;
             let mut engines = Engines::with(whisper, &better, true)?;
-            store::again(&mut engines, &recording, &done.transcript, &better, plan.speakers, &mut progress)
+            // How many there are on all channels tells nothing about each of several
+            let speakers = plan.speakers.filter(|_| recording.len() == 1);
+            store::again(&mut engines, &recording, &done.transcript, &better, speakers, &mut progress)
         };
         match again() {
             Ok(transcript) => done.transcript = transcript,
             Err(_) if control.cancel.load(Ordering::SeqCst) => {}
-            Err(e) => report(Event::Warning(format!("{:#}", e.context("The recording was not transcribed again")))),
+            Err(e) => report(Event::Warning(format!("{:#}", e.context(tr!("The recording was not transcribed again", "Die Aufnahme wurde nicht noch einmal transkribiert"))))),
         }
     }
     if let Some(embedder) = embedder {
@@ -271,7 +273,7 @@ impl Voices {
         let s = &config.speakers;
         let (known, warning) = match Recogniser::new(config) {
             Ok(known) => (known, None),
-            Err(e) => (None, Some(format!("{:#}", e.context("Known people will not be recognised")))),
+            Err(e) => (None, Some(format!("{:#}", e.context(tr!("Known people will not be recognised", "Bekannte Personen werden nicht erkannt"))))),
         };
         Ok(Self {
             embedder: Embedder::new(s)?,

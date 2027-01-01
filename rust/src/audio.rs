@@ -36,7 +36,7 @@ pub fn load(path: &Path) -> Result<Vec<f32>> {
         match ffmpeg(path) {
             Ok(Some(samples)) => Ok(samples),
             Ok(None) => Err(problem),
-            Err(_) => Err(problem.context("This file cannot be read without the program ffmpeg, which is not installed")),
+            Err(_) => Err(problem.context(tr!("This file cannot be read without the program ffmpeg, which is not installed", "Ohne das Programm ffmpeg, das nicht installiert ist, kann diese Datei nicht gelesen werden"))),
         }
     })
 }
@@ -65,13 +65,13 @@ fn decode(path: &Path) -> Result<Vec<f32>> {
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut format = symphonia::default::get_probe()
         .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| anyhow!("Cannot read audio from {name}: {e}"))?;
-    let track = format.default_track(TrackType::Audio).ok_or_else(|| anyhow!("{name} contains no audio"))?;
+        .map_err(|e| anyhow!(tr!("Cannot read audio from {name}: {e}", "{name} kann nicht als Ton gelesen werden: {e}")))?;
+    let track = format.default_track(TrackType::Audio).ok_or_else(|| anyhow!(tr!("{name} contains no audio", "{name} enthält keinen Ton")))?;
     let track_id = track.id;
-    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!("{name}: unknown audio format"))?;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!(tr!("{name}: unknown audio format", "{name}: unbekanntes Tonformat")))?;
     let mut decoder = CODECS
         .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|e| anyhow!("Cannot read audio from {name}: {e}"))?;
+        .map_err(|e| anyhow!(tr!("Cannot read audio from {name}: {e}", "{name} kann nicht als Ton gelesen werden: {e}")))?;
     let (mut mono, mut rate, mut frame): (Vec<f32>, u32, Vec<f32>) = (Vec::new(), 0, Vec::new());
     loop {
         let packet = match format.next_packet() {
@@ -79,7 +79,7 @@ fn decode(path: &Path) -> Result<Vec<f32>> {
             Ok(None) => break,
             // A file that was cut off: keep what there is
             Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => bail!("Cannot read audio from {name}: {e}"),
+            Err(e) => bail!(tr!("Cannot read audio from {name}: {e}", "{name} kann nicht als Ton gelesen werden: {e}")),
         };
         if packet.track_id != track_id {
             continue;
@@ -88,18 +88,18 @@ fn decode(path: &Path) -> Result<Vec<f32>> {
             Ok(buffer) => {
                 let (channels, new_rate) = (buffer.spec().channels().count().max(1), buffer.spec().rate());
                 if rate != 0 && rate != new_rate {
-                    bail!("{name}: the sample rate changes within the file");
+                    bail!(tr!("{name}: the sample rate changes within the file", "{name}: Die Abtastrate wechselt innerhalb der Datei"));
                 }
                 rate = new_rate;
                 buffer.copy_to_vec_interleaved(&mut frame);
                 mono.extend(frame.chunks_exact(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
             }
             Err(Error::DecodeError(_)) => {} // one damaged packet
-            Err(e) => bail!("Cannot read audio from {name}: {e}"),
+            Err(e) => bail!(tr!("Cannot read audio from {name}: {e}", "{name} kann nicht als Ton gelesen werden: {e}")),
         }
     }
     if mono.is_empty() {
-        bail!("{name} contains no audio");
+        bail!(tr!("{name} contains no audio", "{name} enthält keinen Ton"));
     }
     resample(mono, rate as usize)
 }

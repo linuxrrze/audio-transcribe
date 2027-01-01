@@ -20,7 +20,7 @@ pub struct Vad {
 impl Vad {
     pub fn new(model: &Path, wideband: f32, narrowband: f32) -> Result<Self> {
         whisper_rs::install_logging_hooks(); // otherwise it prints a lot
-        let path = model.to_str().ok_or_else(|| anyhow!("{}: not a valid name", model.display()))?;
+        let path = model.to_str().ok_or_else(|| anyhow!(tr!("{}: not a valid name", "{}: kein gültiger Name", model.display())))?;
         let mut params = WhisperVadContextParams::new();
         params.set_n_threads(1);
         Ok(Self { context: WhisperVadContext::new(path, params)?, wideband, narrowband })

@@ -89,7 +89,7 @@ impl Transcript {
         let text = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
         let t: Self = serde_json::from_str(&text).with_context(|| format!("{}", path.display()))?;
         if t.schema_version != SCHEMA_VERSION {
-            bail!("Unsupported transcript schema: {}", t.schema_version);
+            bail!(tr!("Unsupported transcript schema: {}", "Unbekannte Version des Transkripts: {}", t.schema_version));
         }
         Ok(t)
     }

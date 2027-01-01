@@ -1,15 +1,21 @@
 import { ListView, LineEdit, ComboBox, Slider } from "std-widgets.slint";
 import { Theme, Card, TextButton } from "theme.slint";
-import { Dialog, SpeakerRow, PersonRow, VoiceprintRow, DeviceRow, Settings, Names, NameDialog, JoinDialog, LineDialog, CountDialog, PeopleDialog, PersonDialog, MicrophoneDialog, DevicesDialog, SettingsDialog, SetupDialog } from "dialogs.slint";
+import { Dialog, SpeakerRow, PersonRow, VoiceprintRow, DeviceRow, Settings, Names, NameDialog, JoinDialog, LineDialog, CountDialog, PeopleDialog, PersonDialog, MicrophoneDialog, DevicesDialog, SettingsDialog, SetupDialog, QuitDialog, VocabularyCount } from "dialogs.slint";
 import { LiveView, LiveState, Line } from "live.slint";
 
-export { Dialog, SpeakerRow, PersonRow, VoiceprintRow, DeviceRow, Settings, Names, LiveState, Line }
+export { Dialog, SpeakerRow, PersonRow, VoiceprintRow, DeviceRow, Settings, Names, LiveState, Line, VocabularyCount }
 
 export struct SessionRow {
     title: string,
     when: string,
     length: string,
     speakers: int,
+    // recorded, not from a file
+    recorded: bool,
+    // transcribed once more
+    refined: bool,
+    // the recording goes on, or was interrupted
+    unfinished: bool,
 }
 
 export component AppWindow inherits Window {
@@ -52,6 +58,18 @@ export component AppWindow inherits Window {
     in property <string> line-text;
     in property <string> count-file;
     in property <bool> again;
+    in property <bool> several-channels;
+    in property <int> unused-voiceprints;
+    in property <string> version;
+    // what goes on while the window is to be closed
+    in property <int> quit-what;
+    pure callback count-vocabulary(text: string) -> VocabularyCount;
+    callback import-vocabulary();
+    callback export-vocabulary();
+    callback set-up();
+    callback quit();
+    callback stay();
+    callback refresh-sessions();
     in property <[PersonRow]> people;
     in property <[string]> people-names;
     in-out property <int> person: -1;
@@ -177,6 +195,25 @@ export component AppWindow inherits Window {
                     root.transcribe-file();
                 }
             }
+            HorizontalLayout {
+                padding-left: 4px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Sessions");
+                    color: Theme.muted;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                TextButton {
+                    small: true;
+                    text: @tr("Refresh");
+                    clicked => {
+                        root.refresh-sessions();
+                    }
+                }
+            }
             Card {
                 vertical-stretch: 1;
                 if root.sessions.length == 0: Text {
@@ -195,7 +232,7 @@ export component AppWindow inherits Window {
                         border-radius: 7px;
                         background: i == root.current && !root.live-open ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
                         accessible-role: list-item;
-                        accessible-label: session.title;
+                        accessible-label: session.title + (session.recorded ? ", " + @tr("recorded") : "") + (session.refined ? ", " + @tr("transcribed once more") : "");
                         accessible-item-selected: i == root.current && !root.live-open;
                         accessible-action-default => {
                             root.select(i);
@@ -206,14 +243,14 @@ export component AppWindow inherits Window {
                             padding-right: 10px;
                             spacing: 2px;
                             Text {
-                                text: session.title;
+                                text: session.title + (session.refined ? "  ✓" : "") + (session.recorded ? "  ●" : "");
                                 color: Theme.text;
                                 font-size: 13px;
                                 font-weight: 600;
                                 overflow: elide;
                             }
                             Text {
-                                text: (session.when == "" ? "" : session.when + " · ") + session.length + " · " + @tr("{n} speaker" | "{n} speakers" % session.speakers);
+                                text: (session.when == "" ? "" : session.when + " · ") + session.length + " · " + (session.unfinished ? @tr("not finished") : @tr("{n} speaker" | "{n} speakers" % session.speakers));
                                 color: Theme.muted;
                                 font-size: 12px;
                                 overflow: elide;
@@ -484,16 +521,26 @@ export component AppWindow inherits Window {
                                 content := HorizontalLayout {
                                     padding: 8px;
                                     spacing: 14px;
-                                    Text {
+                                    VerticalLayout {
                                         width: 62px;
-                                        text: line.time;
-                                        color: time.has-hover ? Theme.accent : Theme.muted;
-                                        font-size: 12px;
-                                        time := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => {
-                                                root.play-from(i);
+                                        alignment: start;
+                                        spacing: 2px;
+                                        Text {
+                                            text: line.time;
+                                            color: time.has-hover ? Theme.accent : Theme.muted;
+                                            font-size: 12px;
+                                            time := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.play-from(i);
+                                                }
                                             }
+                                        }
+                                        if line.channel > 0: Text {
+                                            text: Names.channel(line.channel);
+                                            color: Theme.muted;
+                                            font-size: 11px;
+                                            overflow: elide;
                                         }
                                     }
                                     VerticalLayout {
@@ -542,6 +589,11 @@ export component AppWindow inherits Window {
                                         font-size: 12px;
                                         vertical-alignment: center;
                                     }
+                                }
+                                if speaker.score != "": Text {
+                                    text: @tr("Similarity {}", speaker.score);
+                                    color: Theme.muted;
+                                    font-size: 12px;
                                 }
                                 if speaker.suggestion != "": Text {
                                     text: @tr("Is this {}?", speaker.suggestion);
@@ -730,6 +782,7 @@ export component AppWindow inherits Window {
         height: root.height;
         file: root.count-file;
         again: root.again;
+        several-channels: root.several-channels;
         close => {
             root.dialog = Dialog.none;
         }
@@ -747,6 +800,7 @@ export component AppWindow inherits Window {
         may-learn: root.may-learn && root.missing == "";
         busy: root.running;
         notice: root.people-notice;
+        unused: root.unused-voiceprints;
         current <=> root.person;
         close => {
             root.dialog = Dialog.none;
@@ -838,6 +892,17 @@ export component AppWindow inherits Window {
         refine-models: root.refine-models;
         refine-index: root.refine-index;
         saved-in: root.saved-in;
+        version: root.version;
+        counted: root.count-vocabulary(root.settings.vocabulary);
+        import-vocabulary => {
+            root.import-vocabulary();
+        }
+        export-vocabulary => {
+            root.export-vocabulary();
+        }
+        set-up => {
+            root.set-up();
+        }
         close => {
             root.dialog = Dialog.none;
         }
@@ -862,6 +927,17 @@ export component AppWindow inherits Window {
         }
         save => {
             root.finish-setup();
+        }
+    }
+    if root.dialog == Dialog.quit: QuitDialog {
+        width: root.width;
+        height: root.height;
+        what: root.quit-what;
+        close => {
+            root.stay();
+        }
+        quit => {
+            root.quit();
         }
     }
 }

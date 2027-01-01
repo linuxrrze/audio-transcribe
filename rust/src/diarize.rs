@@ -33,7 +33,7 @@ fn file(model: &str) -> Result<String> {
 impl Embedder {
     pub fn new(speakers: &Speakers) -> Result<Self> {
         let extractor = SpeakerEmbeddingExtractor::create(&embedding_config(speakers)?);
-        Ok(Self(extractor.ok_or_else(|| anyhow!("Cannot load {}", speakers.embedding_model))?))
+        Ok(Self(extractor.ok_or_else(|| anyhow!(tr!("Cannot load {}", "{} kann nicht geladen werden", speakers.embedding_model)))?))
     }
 
     /// The voice embedding of a clip.
@@ -44,7 +44,7 @@ impl Embedder {
             stream.input_finished();
             self.0.compute(&stream)
         };
-        compute().ok_or_else(|| anyhow!("Cannot compare voices"))
+        compute().ok_or_else(|| anyhow!(tr!("Cannot compare voices", "Stimmen können nicht verglichen werden")))
     }
 }
 
@@ -72,10 +72,10 @@ impl Diarizer {
     pub fn diarize(&self, audio: &[f32], num_speakers: Option<usize>, mut progress: impl FnMut(f64)) -> Result<Vec<Turn>> {
         let mut config = self.config.clone();
         config.clustering.num_clusters = num_speakers.map_or(-1, |n| n as i32);
-        let diarizer = OfflineSpeakerDiarization::create(&config).ok_or_else(|| anyhow!("Cannot load the speaker models"))?;
+        let diarizer = OfflineSpeakerDiarization::create(&config).ok_or_else(|| anyhow!(tr!("Cannot load the speaker models", "Die Sprechermodelle können nicht geladen werden")))?;
         let result = diarizer
             .process_with_callback(audio, |done, total| progress(f64::from(done) / f64::from(total.max(1))))
-            .ok_or_else(|| anyhow!("Speaker detection failed"))?;
+            .ok_or_else(|| anyhow!(tr!("Speaker detection failed", "Die Sprechererkennung ist fehlgeschlagen")))?;
         let turn = |s: sherpa_onnx::OfflineSpeakerDiarizationSegment| Turn { t0: s.start as f64, t1: s.end as f64, speaker: format!("S{}", s.speaker + 1) };
         Ok(result.sort_by_start_time().into_iter().map(turn).collect())
     }

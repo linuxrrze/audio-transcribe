@@ -198,7 +198,7 @@ impl Config {
 pub(crate) fn app_folder(user: Option<PathBuf>) -> Result<PathBuf> {
     // There: %LOCALAPPDATA%\\<company>\\<app>, and the app's name for want of a company
     let user = if cfg!(windows) { dirs::data_local_dir().map(|dir| dir.join(APP_NAME)) } else { user };
-    Ok(user.context("the user has no folder for settings and data")?.join(APP_NAME))
+    Ok(user.context(tr!("the user has no folder for settings and data", "Es gibt keinen Ordner für Einstellungen und Daten"))?.join(APP_NAME))
 }
 
 fn change(document: &mut toml_edit::Table, old: &toml::Table, new: &toml::Table) -> Result<()> {
@@ -207,7 +207,7 @@ fn change(document: &mut toml_edit::Table, old: &toml::Table, new: &toml::Table)
             // the sections; the corrections are one setting
             (toml::Value::Table(new), Some(toml::Value::Table(old))) if key != "corrections" => {
                 let section = document.entry(key).or_insert(toml_edit::table());
-                change(section.as_table_mut().with_context(|| format!("[{key}] is not a section"))?, old, new)?;
+                change(section.as_table_mut().with_context(|| tr!("[{key}] is not a section", "[{key}] ist kein Abschnitt"))?, old, new)?;
             }
             _ => document[key] = item(value)?,
         }

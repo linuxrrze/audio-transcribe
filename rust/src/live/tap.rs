@@ -10,7 +10,13 @@ use super::capture::{Device, Kind, APP};
 use crate::SAMPLE_RATE;
 
 const HELPER: &str = "transcribe-audiotap";
-pub const MISSING: &str = "A single application can only be recorded with the helper program transcribe-audiotap, on macOS 14.2 or newer";
+
+pub fn missing() -> String {
+    tr!(
+        "A single application can only be recorded with the helper program transcribe-audiotap, on macOS 14.2 or newer",
+        "Eine einzelne Anwendung kann nur mit dem Hilfsprogramm transcribe-audiotap aufgenommen werden, ab macOS 14.2"
+    )
+}
 
 /// Beside this program, or where the Python app looks for it, too.
 fn helper() -> Option<PathBuf> {

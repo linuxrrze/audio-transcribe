@@ -101,7 +101,7 @@ impl Whisper {
         params.use_gpu(match asr.device.as_str() {
             "cpu" => false,
             "auto" | "gpu" | "cuda" => true,
-            other => bail!("asr.device must be auto, cpu or gpu, not {other:?}"),
+            other => bail!(tr!("asr.device must be auto, cpu or gpu, not {other:?}", "asr.device muss auto, cpu oder gpu sein, nicht {other:?}")),
         });
         // whisper.cpp silently drops DTW when flash attention is on
         params.flash_attn(preset.is_none());
@@ -109,7 +109,7 @@ impl Whisper {
         if let Some(model_preset) = preset {
             params.dtw_parameters(DtwParameters { mode: DtwMode::ModelPreset { model_preset }, ..Default::default() });
         }
-        let name = path.to_str().ok_or_else(|| anyhow!("{}: not a valid name", path.display()))?;
+        let name = path.to_str().ok_or_else(|| anyhow!(tr!("{}: not a valid name", "{}: kein gültiger Name", path.display())))?;
         let context = WhisperContext::new_with_params(name, params)?;
         let state = context.create_state()?;
         let tokenizer = Tokenizer::new((0..context.token_eot()).filter_map(|id| Some((context.token_to_bytes(id).ok()?.to_vec(), id))));
@@ -174,7 +174,7 @@ impl Whisper {
         let logits = self.state.get_logits()?;
         let score = |lang: &String| whisper_rs::get_lang_id(lang).and_then(|id| logits.get(self.context.token_lang(id) as usize)).map_or(f64::MIN, |l| f64::from(*l));
         let scores: Vec<(String, f64)> = languages.iter().map(|l| (l.clone(), score(l))).collect();
-        crate::first_max(&scores).ok_or_else(|| anyhow!("There are no languages to choose from"))
+        crate::first_max(&scores).ok_or_else(|| anyhow!(tr!("There are no languages to choose from", "Es gibt keine Sprachen zur Auswahl")))
     }
 
     /// Forgets how little the live calls encoded, which `detect_language` would also do.

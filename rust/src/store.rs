@@ -54,6 +54,12 @@ pub struct Info {
     pub title: String,
     pub seconds: f64,
     pub speakers: usize,
+    /// It was recorded, not transcribed from a file
+    pub recorded: bool,
+    /// Transcribed again after the recording, or later
+    pub refined: bool,
+    /// There is only what was written during the recording: it goes on, or was interrupted
+    pub unfinished: bool,
 }
 
 /// None if the session cannot be read.
@@ -73,7 +79,11 @@ pub fn info(session: &Path) -> Option<Info> {
     }
     let head: Head = serde_json::from_slice(&std::fs::read(transcript_path(session)).ok()?).ok()?;
     let title = head.meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).map(String::from);
+    let live = session.join(LIVE_TRANSCRIPT).is_file();
     Some(Info {
+        recorded: live || head.meta.get("channels").and_then(Value::as_array).is_some_and(|c| !c.is_empty()),
+        refined: head.meta.get("refined").and_then(Value::as_bool).unwrap_or_default(),
+        unfinished: live && !session.join(TRANSCRIPT).exists(),
         title: title.unwrap_or_else(|| session.file_name().unwrap_or_default().to_string_lossy().into_owned()),
         seconds: head.meta.get("duration_s").and_then(Value::as_f64).or(head.segments.last().map(|s| s.t1)).unwrap_or_default(),
         speakers: head.speakers.len(),
@@ -84,7 +94,7 @@ pub fn info(session: &Path) -> Option<Info> {
 /// The session folders, newest first.
 pub fn list(root: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> =
-        std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| transcript_path(p).is_file()).collect();
+        std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir() && transcript_path(p).is_file()).collect();
     found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     found
 }
@@ -151,14 +161,18 @@ pub fn transcribe(file: &Path, config: &Config, diarize: bool, speakers: Option<
 }
 
 /// Transcribes a session's recording again, with the settings of today. The old transcript
-/// is kept in `versions/`; names given to speakers stay. Returns a warning, if any.
+/// is kept in `versions/`; names given to speakers stay. `speakers` is how many there are on
+/// each channel. Returns a warning, if any.
 pub fn refine(session: &Path, config: &Config, speakers: Option<usize>, progress: Progress) -> Result<Option<String>> {
     let old = Transcript::load(&transcript_path(session))?;
-    let channels = recording(session)?;
+    let (channels, original) = sound(session)?;
     progress(pipeline::Stage::Diarize, 0.0)?;
     let mut engines = Engines::load(config, true)?;
     let transcript = again(&mut engines, &channels, &old, config, speakers, progress)?;
     let done = recognised(&engines, &channels, config, transcript);
+    if original && config.keep_file_audio {
+        audio::save_flac(&session.join(recording_names("").1), &channels[0].1)?;
+    }
     let path = session.join(TRANSCRIPT);
     if path.exists() {
         keep_version(&path)?;
@@ -172,8 +186,8 @@ pub fn refine(session: &Path, config: &Config, speakers: Option<usize>, progress
     Ok(done.warning)
 }
 
-/// Transcribes a recording that has the transcript `old` already, each channel on its own.
-/// With several, `speakers` is how many there are on all of them, which helps none.
+/// Transcribes a recording that has the transcript `old` already, each channel on its own,
+/// with this number of `speakers` if that is known.
 pub(crate) fn again(engines: &mut Engines, channels: &identity::Channels, old: &Transcript, config: &Config, speakers: Option<usize>, progress: Progress) -> Result<Transcript> {
     let several = channels.len() > 1;
     let (mut segments, mut people): (Vec<Segment>, Vec<Speaker>) = Default::default();
@@ -182,7 +196,7 @@ pub(crate) fn again(engines: &mut Engines, channels: &identity::Channels, old: &
         if samples.is_empty() {
             continue;
         }
-        let mut new = engines.transcribe(samples, speakers.filter(|_| !several), &mut *progress)?;
+        let mut new = engines.transcribe(samples, speakers, &mut *progress)?;
         let mut before = old.clone();
         if several {
             before.segments.retain(|s| s.channel_id == *channel);
@@ -254,14 +268,14 @@ pub(crate) fn recognise(embed: &mut dyn FnMut(&[f32]) -> Result<Vec<f32>>, chann
     let mut result = Ok(());
     if settings.identify_known {
         let found = Voiceprints::of(config).and_then(|db| identity::identify(&mut done.transcript, &mut exemplars, settings, &db));
-        result = found.map(|matches| done.matches = matches).context("Known people were not recognised");
+        result = found.map(|matches| done.matches = matches).context(tr!("Known people were not recognised", "Bekannte Personen wurden nicht erkannt"));
     }
     // also if that failed: it can be done again later
     if settings.store_voiceprints {
         // Without a key it must not fail at the end, when the transcript is to be stored
         match if settings.encrypt_voiceprints { Voiceprints::of(config).and_then(|db| db.cipher()).map(drop) } else { Ok(()) } {
             Ok(()) => done.exemplars = Some(exemplars),
-            Err(e) => result = result.and(Err(e.context("The voices were not stored with the session"))),
+            Err(e) => result = result.and(Err(e.context(tr!("The voices were not stored with the session", "Die Stimmen wurden nicht mit der Sitzung gespeichert")))),
         }
     }
     result
@@ -303,6 +317,14 @@ pub(crate) fn write(dir: &Path, done: &Transcribed, config: &Config) -> Result<(
 
 /// A session's audio by channel: its recording, or the file it was made from.
 pub fn recording(session: &Path) -> Result<Vec<(String, Vec<f32>)>> {
+    Ok(sound(session)?.0)
+}
+
+/// A channel's name, and what it recorded.
+type Channel = (String, Vec<f32>);
+
+/// Also whether it is from the original file, as the session has no recording.
+fn sound(session: &Path) -> Result<(Vec<Channel>, bool)> {
     let mut found: Vec<(String, Vec<f32>)> = Vec::new();
     for entry in std::fs::read_dir(session)?.flatten() {
         let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
@@ -316,12 +338,13 @@ pub fn recording(session: &Path) -> Result<Vec<(String, Vec<f32>)>> {
     }
     found.retain(|f| !f.1.is_empty());
     found.sort_by(|a, b| a.0.cmp(&b.0));
-    if found.is_empty() {
+    let original = found.is_empty();
+    if original {
         let meta: toml::Table = std::fs::read_to_string(session.join(META)).unwrap_or_default().parse()?;
         let source = meta.get("source").and_then(|s| s.as_str()).map(PathBuf::from).filter(|s| s.is_file());
-        found.push((String::new(), audio::load(&source.context("This session has no audio any more")?)?));
+        found.push((String::new(), audio::load(&source.context(tr!("This session has no audio any more", "Zu dieser Sitzung gibt es keinen Ton mehr"))?)?));
     }
-    Ok(found)
+    Ok((found, original))
 }
 
 /// Copies a transcript into `versions/`, named by when it was last written.
@@ -367,6 +390,7 @@ mod tests {
         let second = save(Path::new("/x/Talk 1.mp3"), &done, &config, false).unwrap();
         assert_ne!(first, second);
         assert!(first.join("audio.flac").is_file() && !second.join("audio.flac").exists());
+        std::fs::write(root.path().join("zzz.txt"), "no session").unwrap();
         assert_eq!(list(root.path()).len(), 2);
         let shown = info(&second).unwrap();
         assert_eq!((shown.seconds, shown.speakers, shown.title), (1.0, 0, second.file_name().unwrap().to_string_lossy().into_owned()));
@@ -378,5 +402,14 @@ mod tests {
         keep_version(&transcript_path(&first)).unwrap();
         assert_eq!(std::fs::read_dir(first.join("versions")).unwrap().count(), 2);
         assert!(!first.join("transcript.json.tmp").exists());
+        // A recording that was interrupted, then one that is complete
+        let state = || info(&second).map(|i| (i.recorded, i.refined, i.unfinished)).unwrap();
+        assert_eq!(state(), (false, false, false));
+        std::fs::rename(second.join(TRANSCRIPT), second.join(LIVE_TRANSCRIPT)).unwrap();
+        assert_eq!(state(), (true, false, true));
+        let mut complete = done.transcript.clone();
+        complete.meta.extend([("refined".to_string(), json!(true)), ("channels".to_string(), json!(["mic"]))]);
+        complete.save(&second.join(TRANSCRIPT)).unwrap();
+        assert_eq!(state(), (true, true, false));
     }
 }
