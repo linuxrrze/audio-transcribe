@@ -23,9 +23,10 @@ defaults:
 
 env:
   RUST: "1.100.0"
-  # What the recordings for the check say, and words that even the smallest model gets
+  # What the recordings for the check say, and words that even the smallest model gets.
+  # Not "budget": it hears something else when espeak says that
   SPEECH: "Good morning everybody. Our next meeting is on Monday, and we will talk about the budget."
-  WORDS: "morning meeting Monday budget"
+  WORDS: "morning meeting Monday talk"
 
 jobs:
   test:
@@ -46,7 +47,8 @@ jobs:
       - name: The window's dialogs
         run: |
           cargo build --locked --release --features gui --example dialogs
-          SLINT_BACKEND=winit-software timeout 300 xvfb-run -a -s "-screen 0 1400x1000x24" target/release/examples/dialogs dialogs
+          SLINT_BACKEND=winit-software timeout 300 xvfb-run -a -s "-screen 0 1400x1000x24" target/release/examples/dialogs dialogs 2> log.txt ||
+              { cat log.txt; grep -A3 panicked log.txt | sed 's/^/::error::/'; exit 1; }
 
   deb:
     # The oldest supported Ubuntu: the program needs the glibc it was built with, or a newer one

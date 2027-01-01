@@ -92,6 +92,7 @@ impl Tour {
         assert!(w.get_dialog() == Dialog::Setup);
         self.shot("setup").await;
         w.set_dialog(Dialog::None);
+        w.set_missing("".into()); // without models a notice would move what is clicked below
         w.invoke_select(0);
         self.fine();
         self.shot("session").await;
