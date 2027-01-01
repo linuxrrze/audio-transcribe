@@ -1,0 +1,347 @@
+// Recording, and what is said meanwhile.
+
+import { ListView, ComboBox, CheckBox, SpinBox } from "std-widgets.slint";
+import { Theme, Card, TextButton } from "theme.slint";
+import { SpeakerRow, Names } from "dialogs.slint";
+
+export struct Line {
+    id: string,
+    time: string,
+    // whether the speaker is shown, and the name, empty if nobody has given one
+    heading: bool,
+    speaker: string,
+    // 1, 2, ...; 0: unknown
+    voice: int,
+    text: string,
+    selected: bool,
+}
+
+export enum LiveState { setup, loading, recording }
+
+// How loud it is
+component Meter inherits Rectangle {
+    // 0 to 1
+    in property <float> level;
+    width: 150px;
+    accessible-role: progress-indicator;
+    accessible-label: @tr("Level");
+    accessible-value: round(root.level * 100) + " %";
+    Rectangle {
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.border;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.level, 0, 1);
+            background: root.level > 0.92 ? Theme.danger : Theme.accent;
+            animate width { duration: 80ms; }
+        }
+    }
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 12px;
+    Text {
+        width: 110px;
+        text: root.label;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+// Why a device cannot be used
+component Problem inherits Row {
+    in property <string> text;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.danger;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}
+
+export component LiveView inherits VerticalLayout {
+    in property <LiveState> state;
+    in property <bool> can-start;
+    in property <bool> stopping;
+    // 0 microphone, 1 what the computer plays, 2 both
+    in-out property <int> source;
+    in property <[string]> microphones;
+    in property <[string]> outputs;
+    in-out property <int> microphone;
+    in-out property <int> output;
+    in property <[float]> levels;
+    in property <[string]> problems;
+    in-out property <bool> mix;
+    in-out property <int> count;
+    in property <string> clock;
+    in property <[Line]> lines;
+    in property <[string]> partials;
+    in property <[SpeakerRow]> speakers;
+
+    callback begin();
+    callback end();
+    callback refresh();
+    // another source or device was chosen
+    callback changed-source();
+    callback name(speaker: int);
+    callback answer(id: string, name: string, yes: bool);
+
+    property <bool> speaking: root.partials.length > 0 && (root.partials[0] != "" || (root.partials.length > 1 && root.partials[1] != ""));
+    property <bool> idle: root.state == LiveState.setup;
+    spacing: 12px;
+
+    Card {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            if root.idle: Row {
+                label: @tr("Source");
+                ComboBox {
+                    horizontal-stretch: 1;
+                    model: [@tr("Microphone"), @tr("What the computer plays"), @tr("Microphone and computer (calls)")];
+                    current-index <=> root.source;
+                    selected => {
+                        root.changed-source();
+                    }
+                }
+                TextButton {
+                    text: @tr("Refresh");
+                    clicked => {
+                        root.refresh();
+                    }
+                }
+            }
+            if root.source != 1: Row {
+                label: @tr("Microphone");
+                ComboBox {
+                    horizontal-stretch: 1;
+                    enabled: root.idle;
+                    model: root.microphones;
+                    current-index <=> root.microphone;
+                    selected => {
+                        root.changed-source();
+                    }
+                }
+                Meter {
+                    level: root.levels[0];
+                }
+            }
+            if root.problems[0] != "": Problem {
+                text: root.problems[0];
+            }
+            if root.source != 0: Row {
+                label: @tr("Computer");
+                ComboBox {
+                    horizontal-stretch: 1;
+                    enabled: root.idle;
+                    model: root.outputs;
+                    current-index <=> root.output;
+                    selected => {
+                        root.changed-source();
+                    }
+                }
+                Meter {
+                    level: root.levels[1];
+                }
+            }
+            if root.problems[1] != "": Problem {
+                text: root.problems[1];
+            }
+            if root.idle && root.source == 2: Row {
+                CheckBox {
+                    horizontal-stretch: 1;
+                    text: @tr("As one channel (less work, but echoes stay)");
+                    checked <=> root.mix;
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                if root.idle: Text {
+                    width: 110px;
+                    text: @tr("Speakers");
+                    color: Theme.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                if root.idle: SpinBox {
+                    width: 90px;
+                    maximum: 20;
+                    value <=> root.count;
+                }
+                if root.idle: Text {
+                    text: @tr("0: find out");
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.stopping ? @tr("Stopping…")
+                        : root.state == LiveState.loading ? @tr("Recording already. Loading models…")
+                        : root.state == LiveState.recording ? @tr("Recording") + " · " + root.clock : "";
+                    color: Theme.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                if root.idle: TextButton {
+                    text: @tr("Start");
+                    primary: true;
+                    enabled: root.can-start;
+                    clicked => {
+                        root.begin();
+                    }
+                }
+                if !root.idle: TextButton {
+                    text: @tr("Stop");
+                    primary: true;
+                    enabled: !root.stopping;
+                    clicked => {
+                        root.end();
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 12px;
+        Card {
+            horizontal-stretch: 1;
+            if root.lines.length == 0 && !root.speaking: Text {
+                width: parent.width - 64px;
+                text: @tr("What is said appears here while people speak. Afterwards the recording is transcribed once more, which is more accurate.");
+                color: Theme.muted;
+                font-size: 14px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+                list := ListView {
+                    vertical-stretch: 1;
+                    // Goes along with new lines, unless someone reads earlier ones
+                    property <bool> follow: true;
+                    property <int> count: root.lines.length;
+                    property <length> room: self.visible-height;
+                    function to-end() {
+                        if (self.follow && self.count > 0) {
+                            self.ensure-row-visible(self.count - 1, ScrollBehavior.instant);
+                        }
+                    }
+                    scrolled => {
+                        self.follow = -self.content-y >= self.content-height - self.visible-height - 30px;
+                    }
+                    changed count => {
+                        self.to-end();
+                    }
+                    changed room => {
+                        self.to-end();
+                    }
+                    for line in root.lines: Rectangle {
+                        height: content.preferred-height;
+                        accessible-role: list-item;
+                        accessible-label: line.text;
+                        content := HorizontalLayout {
+                            padding: 8px;
+                            spacing: 14px;
+                            Text {
+                                width: 62px;
+                                text: line.time;
+                                color: Theme.muted;
+                                font-size: 12px;
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                if line.heading: Text {
+                                    text: Names.of(line.speaker, line.voice);
+                                    color: Theme.voice(line.voice);
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: line.text;
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    for partial in root.partials: Rectangle {
+                        height: partial == "" ? 0px : words.preferred-height + 8px;
+                        words := Text {
+                            x: 84px;
+                            width: parent.width - 92px;
+                            text: partial;
+                            color: Theme.muted;
+                            font-size: 14px;
+                            font-italic: true;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+        if root.speakers.length > 0: Card {
+            width: 236px;
+            ListView {
+                x: 6px;
+                y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 12px;
+                for speaker[i] in root.speakers: VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: Names.of(speaker.name, speaker.voice);
+                        color: Theme.voice(speaker.voice);
+                        font-size: 13px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    if speaker.suggestion != "": Text {
+                        text: @tr("Is this {}?", speaker.suggestion);
+                        color: Theme.text;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        if speaker.suggestion != "": TextButton {
+                            small: true;
+                            text: @tr("Yes");
+                            primary: true;
+                            clicked => {
+                                root.answer(speaker.id, speaker.suggestion, true);
+                            }
+                        }
+                        if speaker.suggestion != "": TextButton {
+                            small: true;
+                            text: @tr("No");
+                            clicked => {
+                                root.answer(speaker.id, speaker.suggestion, false);
+                            }
+                        }
+                        if speaker.suggestion == "": TextButton {
+                            small: true;
+                            text: speaker.name == "" ? @tr("Name…") : @tr("Change…");
+                            clicked => {
+                                root.name(i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

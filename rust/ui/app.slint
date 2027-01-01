@@ -1,26 +1,15 @@
 import { ListView, LineEdit, ComboBox, Slider } from "std-widgets.slint";
 import { Theme, Card, TextButton } from "theme.slint";
 import { Dialog, SpeakerRow, PersonRow, Settings, Names, NameDialog, JoinDialog, LineDialog, CountDialog, PeopleDialog, SettingsDialog, SetupDialog } from "dialogs.slint";
+import { LiveView, LiveState, Line } from "live.slint";
 
-export { Dialog, SpeakerRow, PersonRow, Settings, Names }
+export { Dialog, SpeakerRow, PersonRow, Settings, Names, LiveState, Line }
 
 export struct SessionRow {
     title: string,
     when: string,
     length: string,
     speakers: int,
-}
-
-export struct Line {
-    id: string,
-    time: string,
-    // whether the speaker is shown, and the name, empty as above
-    heading: bool,
-    speaker: string,
-    // 1, 2, ...; 0: unknown
-    voice: int,
-    text: string,
-    selected: bool,
 }
 
 export component AppWindow inherits Window {
@@ -81,6 +70,32 @@ export component AppWindow inherits Window {
     // the line that is heard, or -1
     in property <int> heard: -1;
 
+    // recording
+    in-out property <bool> live-open;
+    in property <LiveState> live-state;
+    in property <bool> live-stopping;
+    in-out property <int> live-source;
+    in property <[string]> microphones;
+    in property <[string]> outputs;
+    in-out property <int> microphone;
+    in-out property <int> output;
+    in property <[float]> levels: [0, 0];
+    in property <[string]> level-problems: ["", ""];
+    in-out property <bool> live-mix;
+    in-out property <int> live-count;
+    in property <string> live-clock;
+    in property <[Line]> live-lines;
+    in property <[string]> live-partials;
+    in property <[SpeakerRow]> live-speakers;
+    property <bool> recording: root.live-state != LiveState.setup;
+    callback open-live();
+    callback start-live();
+    callback stop-live();
+    callback refresh-devices();
+    callback changed-source();
+    callback name-live(id: string, name: string, learn: bool);
+    callback answer-live(id: string, name: string, yes: bool);
+
     callback select(int);
     callback transcribe-file();
     callback cancel();
@@ -123,8 +138,15 @@ export component AppWindow inherits Window {
             width: 280px;
             spacing: 12px;
             TextButton {
-                text: @tr("Transcribe file…");
+                text: root.recording ? "●  " + @tr("Recording") : @tr("Record…");
                 primary: true;
+                enabled: root.recording || (!root.running && root.missing == "");
+                clicked => {
+                    root.open-live();
+                }
+            }
+            TextButton {
+                text: @tr("Transcribe file…");
                 enabled: !root.running && root.missing == "";
                 clicked => {
                     root.transcribe-file();
@@ -146,10 +168,10 @@ export component AppWindow inherits Window {
                     for session[i] in root.sessions: Rectangle {
                         height: 54px;
                         border-radius: 7px;
-                        background: i == root.current ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+                        background: i == root.current && !root.live-open ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
                         accessible-role: list-item;
                         accessible-label: session.title;
-                        accessible-item-selected: i == root.current;
+                        accessible-item-selected: i == root.current && !root.live-open;
                         accessible-action-default => {
                             root.select(i);
                         }
@@ -253,7 +275,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.running: Card {
+            if root.running && (!root.recording || root.live-stopping): Card {
                 HorizontalLayout {
                     padding: 12px;
                     spacing: 16px;
@@ -295,15 +317,53 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.current < 0: Card {
+            if root.live-open: LiveView {
+                vertical-stretch: 1;
+                state: root.live-state;
+                can-start: !root.running && root.missing == "";
+                stopping: root.live-stopping;
+                source <=> root.live-source;
+                microphones: root.microphones;
+                outputs: root.outputs;
+                microphone <=> root.microphone;
+                output <=> root.output;
+                levels: root.levels;
+                problems: root.level-problems;
+                mix <=> root.live-mix;
+                count <=> root.live-count;
+                clock: root.live-clock;
+                lines: root.live-lines;
+                partials: root.live-partials;
+                speakers: root.live-speakers;
+                begin => {
+                    root.start-live();
+                }
+                end => {
+                    root.stop-live();
+                }
+                refresh => {
+                    root.refresh-devices();
+                }
+                changed-source => {
+                    root.changed-source();
+                }
+                name(speaker) => {
+                    root.speaker = speaker;
+                    root.dialog = Dialog.name-live;
+                }
+                answer(id, name, yes) => {
+                    root.answer-live(id, name, yes);
+                }
+            }
+            if !root.live-open && root.current < 0: Card {
                 vertical-stretch: 1;
                 Text {
-                    text: @tr("Choose a session, or transcribe a file.");
+                    text: @tr("Choose a session, record, or transcribe a file.");
                     color: Theme.muted;
                     font-size: 14px;
                 }
             }
-            if root.current >= 0: VerticalLayout {
+            if !root.live-open && root.current >= 0: VerticalLayout {
                 vertical-stretch: 1;
                 spacing: 12px;
                 HorizontalLayout {
@@ -597,6 +657,19 @@ export component AppWindow inherits Window {
         done(name, learn) => {
             root.dialog = Dialog.none;
             root.name-speaker(root.speakers[root.speaker].id, name, learn);
+        }
+    }
+    if root.dialog == Dialog.name-live && root.speaker < root.live-speakers.length: NameDialog {
+        width: root.width;
+        height: root.height;
+        speaker: root.live-speakers[root.speaker];
+        may-learn: root.may-learn;
+        close => {
+            root.dialog = Dialog.none;
+        }
+        done(name, learn) => {
+            root.dialog = Dialog.none;
+            root.name-live(root.live-speakers[root.speaker].id, name, learn);
         }
     }
     if root.dialog == Dialog.join && root.speaker < root.speakers.length: JoinDialog {

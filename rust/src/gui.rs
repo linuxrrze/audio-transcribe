@@ -21,6 +21,8 @@ use crate::store;
 use crate::vocabulary::Vocabulary;
 use crate::voiceprints::Voiceprints;
 
+mod live;
+
 slint::include_modules!();
 
 /// The window's stages besides those of a transcription.
@@ -42,6 +44,7 @@ pub struct App {
     /// Of the open session, once it was played
     player: RefCell<Option<Player>>,
     clock: slint::Timer,
+    live: live::Live,
 }
 
 thread_local! {
@@ -60,7 +63,10 @@ fn on_app(action: impl FnOnce(&App) + Send + 'static) {
 }
 
 pub fn run() -> Result<()> {
-    Ok(App::new(Config::load()?)?.window.run()?)
+    let app = App::new(Config::load()?)?;
+    app.window.run()?;
+    app.end_live();
+    Ok(())
 }
 
 /// "auto": the system's language.
@@ -91,6 +97,7 @@ impl App {
             pending: RefCell::default(),
             player: RefCell::default(),
             clock: slint::Timer::default(),
+            live: live::Live::default(),
         });
         APP.with(|a| *a.borrow_mut() = Rc::downgrade(&app));
         app.connect();
@@ -121,7 +128,23 @@ impl App {
             app.cancel.store(true, Ordering::Relaxed);
             app.window.set_cancelling(true);
         });
-        on!(on_select, |app, i| app.show(i as usize));
+        on!(on_select, |app, i| {
+            app.close_live();
+            app.show(i as usize);
+        });
+        on!(on_open_live, |app| app.open_live());
+        on!(on_start_live, |app| app.start_live());
+        on!(on_stop_live, |app| app.stop_live());
+        on!(on_refresh_devices, |app| app.watch_levels(true));
+        on!(on_changed_source, |app| app.watch_levels(false));
+        on!(on_name_live, |app, id, name, learn| app.name_live(id.into(), name.into(), learn, learn));
+        on!(on_answer_live, |app, id, name, yes| {
+            if yes {
+                app.name_live(id.into(), name.into(), app.window.get_may_learn(), false);
+            } else {
+                app.decline_live(&id);
+            }
+        });
         on!(on_name_speaker, |app, id, name, learn| app.name_speaker(id.into(), name.into(), learn, learn));
         on!(on_answer, |app, id, name, yes| {
             if yes {
@@ -659,6 +682,7 @@ impl App {
         self.window.set_running(false);
         let shown = result.and_then(|(dir, warning)| {
             self.refresh()?;
+            self.close_live();
             let index = self.sessions.borrow().iter().position(|s| *s == dir);
             index.into_iter().for_each(|i| self.show(i));
             self.window.set_error(warning.unwrap_or_default().into());
@@ -821,29 +845,23 @@ fn speakers(transcript: &Transcript) -> Vec<SpeakerRow> {
 }
 
 fn lines(transcript: &Transcript) -> Vec<Line> {
-    let mut before: Option<&str> = None;
-    let line = |segment: &crate::model::Segment, same: bool| {
-        let id = segment.speaker_id.as_deref().filter(|_| !same);
-        Line {
-            id: segment.id.as_str().into(),
-            selected: false,
-            time: clock(segment.t0).into(),
-            heading: id.is_some(),
-            speaker: id.map(|id| name(transcript, id)).unwrap_or_default(),
-            voice: id.map(number).unwrap_or_default(),
-            text: segment.text().into(),
-        }
-    };
-    transcript
-        .segments
-        .iter()
-        .map(|segment| {
-            let speaker = segment.speaker_id.as_deref();
-            let same = speaker.is_some() && speaker == before;
-            before = speaker;
-            line(segment, same)
-        })
-        .collect()
+    (0..transcript.segments.len()).map(|i| line(transcript, i)).collect()
+}
+
+/// A line, with its speaker unless that is the one before's.
+fn line(transcript: &Transcript, i: usize) -> Line {
+    let segment = &transcript.segments[i];
+    let before = i.checked_sub(1).and_then(|i| transcript.segments[i].speaker_id.as_ref());
+    let id = segment.speaker_id.as_ref().filter(|id| Some(*id) != before);
+    Line {
+        id: segment.id.as_str().into(),
+        selected: false,
+        time: clock(segment.t0).into(),
+        heading: id.is_some(),
+        speaker: id.map(|id| name(transcript, id)).unwrap_or_default(),
+        voice: id.map(|id| number(id)).unwrap_or_default(),
+        text: segment.text().into(),
+    }
 }
 
 #[cfg(test)]
@@ -874,7 +892,7 @@ mod tests {
     fn every_text_is_translated() {
         let german = include_str!("../lang/de/LC_MESSAGES/transcribe.po");
         let texts = regex::Regex::new(r#"@tr\("([^"]*)""#).unwrap();
-        for file in [include_str!("../ui/app.slint"), include_str!("../ui/dialogs.slint")] {
+        for file in [include_str!("../ui/app.slint"), include_str!("../ui/dialogs.slint"), include_str!("../ui/live.slint")] {
             for text in texts.captures_iter(file) {
                 assert!(german.contains(&format!("msgid \"{}\"\n", &text[1])), "{}", &text[1]);
             }

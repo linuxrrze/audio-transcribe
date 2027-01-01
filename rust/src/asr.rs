@@ -24,12 +24,12 @@ const VAD_PAD: f64 = 0.4;
 const WINDOW_S: f64 = 28.0; // speech per call (Whisper's window is 30 s)
 const MAX_PROMPT_TOKENS: usize = 220; // whisper.cpp keeps the last 223
 
-/// Whisper copies the style of its prompt: this one has capitals and punctuation.
 /// Whether Whisper knows a language, by its code such as "de".
 pub fn knows(language: &str) -> bool {
     language.len() <= 3 && whisper_rs::get_lang_id(language).is_some()
 }
 
+/// Whisper copies the style of its prompt: this one has capitals and punctuation.
 fn style_prompt(language: &str) -> Option<&'static str> {
     match language {
         "de" => Some("Hallo zusammen. Also, dann fangen wir an."),
@@ -59,6 +59,23 @@ fn dtw_preset(model: &str) -> Option<DtwModelPreset> {
         "large.v3.turbo" => DtwModelPreset::LargeV3Turbo,
         _ => return None,
     })
+}
+
+/// How thorough Whisper is.
+struct Effort {
+    beam_size: i32,
+    /// Again at higher temperatures if the result looks bad
+    retry: bool,
+    /// Encode 30 seconds, which Whisper was trained on, however short the audio is
+    whole_window: bool,
+}
+
+/// How much Whisper's encoder has to look at for so many samples: 50 positions a second and
+/// one second more. (For four seconds of speech that takes a fifth of the time of a whole
+/// window, and the text is the same but for words that are cut off at the end.)
+fn audio_context(samples: usize) -> i32 {
+    let positions = (samples as f64 / SAMPLE_RATE as f64 + 1.0) * 50.0;
+    ((positions / 64.0).ceil() as i32 * 64).clamp(64, 1500)
 }
 
 pub struct Whisper {
@@ -124,38 +141,76 @@ impl Whisper {
         [self.hints.as_deref(), text].into_iter().flatten().collect::<Vec<_>>().join(" ")
     }
 
-
     /// The words, with times from the start of `audio`. `progress` gets the seconds done and
     /// may cancel with an error.
     ///
     /// Each call to Whisper gets one window of speech without the silence, in which it would
     /// invent text. The previous window's text is the prompt only if it is well-formed:
     /// Whisper copies lower case without punctuation to everything that follows.
-    pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>, mut progress: impl FnMut(f64) -> Result<()>) -> Result<Vec<Word>> {
+    pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>, progress: impl FnMut(f64) -> Result<()>) -> Result<Vec<Word>> {
+        self.decode(audio, language, None, Effort { beam_size: self.beam_size, retry: true, whole_window: true }, progress)
+    }
+
+    /// The same for a few seconds of live audio, as fast as possible; `context` is the text
+    /// before it.
+    pub fn transcribe_live(&mut self, audio: &[f32], language: &str, context: Option<&str>, beam_size: i32) -> Result<Vec<Word>> {
+        self.decode(audio, Some(language), context, Effort { beam_size, retry: false, whole_window: false }, |_| Ok(()))
+    }
+
+    /// The most likely of the languages for a few seconds of live audio.
+    ///
+    /// whisper.cpp's own detection encodes 30 seconds, or as much as the call before did.
+    /// So this encodes the audio as for a transcription and asks for the language then.
+    pub fn live_language(&mut self, audio: &[f32], languages: &[String]) -> Result<String> {
+        let audio = &audio[..audio.len().min(30 * SAMPLE_RATE)];
+        let mut params = self.params(SamplingStrategy::Greedy { best_of: 1 });
+        params.set_language(Some("en")); // any: nothing of this text is used
+        params.set_temperature_inc(0.0);
+        params.set_single_segment(true);
+        params.set_max_tokens(1);
+        params.set_audio_ctx(audio_context(audio.len()));
+        self.state.full(params, audio)?;
+        self.state.decode(&[self.context.token_sot()], 0, self.threads as usize)?;
+        let logits = self.state.get_logits()?;
+        let score = |lang: &String| whisper_rs::get_lang_id(lang).and_then(|id| logits.get(self.context.token_lang(id) as usize)).map_or(f64::MIN, |l| f64::from(*l));
+        let scores: Vec<(String, f64)> = languages.iter().map(|l| (l.clone(), score(l))).collect();
+        crate::first_max(&scores).ok_or_else(|| anyhow!("There are no languages to choose from"))
+    }
+
+    /// Forgets how little the live calls encoded, which `detect_language` would also do.
+    pub fn end_live(&mut self) -> Result<()> {
+        self.state = self.context.create_state()?;
+        Ok(())
+    }
+
+    /// Speech in live audio: also short pauses count.
+    pub fn live_regions(&mut self, audio: &[f32]) -> Result<Vec<(f64, f64)>> {
+        self.vad.regions(audio, 0.3, 0.1)
+    }
+
+    fn decode(&mut self, audio: &[f32], language: Option<&str>, before: Option<&str>, effort: Effort, mut progress: impl FnMut(f64) -> Result<()>) -> Result<Vec<Word>> {
         let regions = self.vad.regions(audio, VAD_MIN_SILENCE, VAD_PAD)?;
         let (speech, pieces) = cut_speech(audio, &regions);
         if speech.len() < SAMPLE_RATE / 10 {
             return Ok(Vec::new());
         }
-        let (mut words, mut context): (Vec<Word>, Option<String>) = (Vec::new(), None);
+        let (mut words, mut context): (Vec<Word>, Option<String>) = (Vec::new(), before.map(String::from));
         let bounds = window_bounds(&speech);
         for (&a, &b) in bounds.iter().zip(&bounds[1..]) {
             let mut prompt = self.tokenizer.tokens(&self.prompt(language, context.as_deref()));
             if context.is_some() && prompt.len() > MAX_PROMPT_TOKENS {
                 prompt = self.tokenizer.tokens(&self.prompt(language, None)); // whisper.cpp would cut the hint words
             }
-            let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: self.beam_size, patience: -1.0 });
-            params.set_n_threads(self.threads);
+            let strategy = match effort.beam_size {
+                ..=1 => SamplingStrategy::Greedy { best_of: 1 },
+                beam_size => SamplingStrategy::BeamSearch { beam_size, patience: -1.0 },
+            };
+            let mut params = self.params(strategy);
             params.set_language(Some(language.unwrap_or("auto")));
-            params.set_no_context(true); // nothing from the previous call
-            params.set_token_timestamps(true);
-            params.set_suppress_nst(true);
-            params.set_temperature(0.0);
-            params.set_temperature_inc(0.2);
-            params.set_print_progress(false);
-            params.set_print_realtime(false);
-            params.set_print_timestamps(false);
-            params.set_print_special(false);
+            params.set_temperature_inc(if effort.retry { 0.2 } else { 0.0 });
+            if !effort.whole_window {
+                params.set_audio_ctx(audio_context(b - a));
+            }
             if !prompt.is_empty() {
                 params.set_tokens(&prompt);
                 // Exactly the prompt, no room for whisper.cpp's own feedback
@@ -173,6 +228,20 @@ impl Whisper {
             progress(to_original(b as f64 / SAMPLE_RATE as f64, &pieces))?;
         }
         Ok(words)
+    }
+
+    fn params<'a>(&self, strategy: SamplingStrategy) -> FullParams<'a, 'a> {
+        let mut params = FullParams::new(strategy);
+        params.set_n_threads(self.threads);
+        params.set_no_context(true); // nothing from the previous call
+        params.set_token_timestamps(true);
+        params.set_suppress_nst(true);
+        params.set_temperature(0.0);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_timestamps(false);
+        params.set_print_special(false);
+        params
     }
 
     /// The text tokens of the last call.
@@ -275,7 +344,7 @@ fn window_bounds(speech: &[f32]) -> Vec<usize> {
 
 /// The end of a window's text, in whole sentences, as context for the next window; only if
 /// it has capitals and punctuation.
-fn previous_text(words: &[Word]) -> Option<String> {
+pub(crate) fn previous_text(words: &[Word]) -> Option<String> {
     static BOUNDARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.?!]\s+").unwrap());
     const MAX_CHARS: usize = 200;
     let text: String = words.iter().map(|w| w.text.as_str()).collect();

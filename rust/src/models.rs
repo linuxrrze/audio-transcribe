@@ -152,6 +152,10 @@ pub fn needed(config: &Config, diarize: bool) -> Vec<String> {
     if !config.asr.model.ends_with(".bin") {
         names.push(format!("ggml:{}", config.asr.model));
     }
+    let better = &config.live.refine_model;
+    if config.live.refine && !better.is_empty() && *better != config.asr.model && !better.ends_with(".bin") {
+        names.push(format!("ggml:{better}"));
+    }
     names.push(VAD.into());
     if diarize {
         names.extend([config.speakers.segmentation_model.clone(), config.speakers.embedding_model.clone()]);

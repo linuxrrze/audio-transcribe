@@ -37,9 +37,6 @@ msgstr "Sprecher werden zugeordnet…"
 msgid "Cancel"
 msgstr "Abbrechen"
 
-msgid "Choose a session, or transcribe a file."
-msgstr "Wählen Sie eine Sitzung oder transkribieren Sie eine Datei."
-
 msgid "{n} speaker"
 msgid_plural "{n} speakers"
 msgstr[0] "{n} Sprecher"
@@ -357,3 +354,63 @@ msgid "{n} line said by"
 msgid_plural "{n} lines said by"
 msgstr[0] "{n} Zeile sagt"
 msgstr[1] "{n} Zeilen sagt"
+
+msgid "Level"
+msgstr "Pegel"
+
+msgid "Source"
+msgstr "Quelle"
+
+msgid "Microphone"
+msgstr "Mikrofon"
+
+msgid "What the computer plays"
+msgstr "Was der Computer abspielt"
+
+msgid "Microphone and computer (calls)"
+msgstr "Mikrofon und Computer (Anrufe)"
+
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+msgid "Computer"
+msgstr "Computer"
+
+msgid "As one channel (less work, but echoes stay)"
+msgstr "Als ein Kanal (weniger Rechenaufwand, aber Echos bleiben)"
+
+msgid "0: find out"
+msgstr "0: herausfinden"
+
+msgid "Stopping…"
+msgstr "Wird beendet…"
+
+msgid "Recording already. Loading models…"
+msgstr "Aufnahme läuft schon. Modelle werden geladen…"
+
+msgid "Recording"
+msgstr "Aufnahme"
+
+msgid "Start"
+msgstr "Start"
+
+msgid "Stop"
+msgstr "Stopp"
+
+msgid "What is said appears here while people speak. Afterwards the recording is transcribed once more, which is more accurate."
+msgstr "Was gesagt wird, erscheint hier, während gesprochen wird. Danach wird die Aufnahme noch einmal transkribiert, was genauer ist."
+
+msgid "Record…"
+msgstr "Aufnehmen…"
+
+msgid "Choose a session, record, or transcribe a file."
+msgstr "Wählen Sie eine Sitzung, nehmen Sie auf oder transkribieren Sie eine Datei."
+
+msgid "Usual microphone"
+msgstr "Übliches Mikrofon"
+
+msgid "Usual output"
+msgstr "Übliche Ausgabe"
+
+msgid "Application: {}"
+msgstr "Anwendung: {}"

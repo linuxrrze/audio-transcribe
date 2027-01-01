@@ -1,3 +1,4 @@
+mod live_cli;
 mod speakers_cli;
 
 use std::io::{IsTerminal, Write};
@@ -48,6 +49,10 @@ enum Command {
         #[arg(long)]
         no_save_session: bool,
     },
+    /// Transcribe what is said now, until Ctrl+C; then transcribe the recording once more
+    Live(live_cli::LiveArgs),
+    /// The microphones, outputs and applications that `tx live` can record
+    Devices,
     /// Transcribe a session's recording again, with the settings of today
     Refine {
         /// Session folder
@@ -112,6 +117,8 @@ fn main() -> Result<()> {
             }
             emit(&done.transcript, format, out.as_deref())
         }
+        Command::Live(args) => live_cli::run(args),
+        Command::Devices => live_cli::devices(),
         Command::Refine { session, speakers } => {
             let config = Config::load()?;
             download(&models::missing(&config, true)?)?;

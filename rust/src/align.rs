@@ -72,15 +72,24 @@ pub fn is_sentence_end(text: &str) -> bool {
     !(ABBREVIATIONS.contains(&stem.as_str()) || stem.chars().count() == 1 || number)
 }
 
+/// The words by sentence.
+pub(crate) fn sentences(words: &[Word]) -> Vec<Vec<Word>> {
+    words.split_inclusive(|w| is_sentence_end(&w.text)).map(<[Word]>::to_vec).collect()
+}
+
 const MAX_PAUSE: f64 = 1.5;
 const MAX_DURATION: f64 = 30.0;
 
 /// Consecutive words of one speaker. A new segment also starts after a long pause and, in
 /// long ones, at the next sentence end.
 pub fn words_to_segments(words: impl IntoIterator<Item = Word>, lang: Option<&str>) -> Vec<Segment> {
+    split_words(words, lang, MAX_PAUSE)
+}
+
+pub(crate) fn split_words(words: impl IntoIterator<Item = Word>, lang: Option<&str>, max_pause: f64) -> Vec<Segment> {
     let mut segments: Vec<Segment> = Vec::new();
     for word in words {
-        match segments.last_mut().filter(|current| !splits(current, &word)) {
+        match segments.last_mut().filter(|current| !splits(current, &word, max_pause)) {
             Some(current) => {
                 current.t1 = word.t1;
                 current.words.push(word);
@@ -99,8 +108,8 @@ pub fn words_to_segments(words: impl IntoIterator<Item = Word>, lang: Option<&st
     segments
 }
 
-fn splits(current: &Segment, word: &Word) -> bool {
-    if current.speaker_id != word.speaker_id || word.t0 - current.t1 > MAX_PAUSE {
+fn splits(current: &Segment, word: &Word, max_pause: f64) -> bool {
+    if current.speaker_id != word.speaker_id || word.t0 - current.t1 > max_pause {
         return true;
     }
     let length = word.t1 - current.t0;

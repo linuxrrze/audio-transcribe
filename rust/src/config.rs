@@ -51,6 +51,9 @@ pub struct Speakers {
     pub embedding_model: String,
     pub diarize_threshold: f32,
     pub resegment: bool,
+    /// How similar a voice must be to be the same speaker during a live transcription
+    pub live_threshold: f32,
+    pub live_threshold_narrowband: f32,
     /// estimate | silhouette
     pub speaker_count: String,
     pub min_speaker_share: f64,
@@ -76,6 +79,8 @@ impl Default for Speakers {
             embedding_model: "nemo-titanet-small".into(),
             diarize_threshold: 0.5,
             resegment: true,
+            live_threshold: 0.4,
+            live_threshold_narrowband: 0.6,
             speaker_count: "estimate".into(),
             min_speaker_share: 0.03,
             num_threads: 0,
@@ -88,6 +93,28 @@ impl Default for Speakers {
             match_margin: 0.10,
             max_exemplars_per_person: 30,
         }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Live {
+    /// Seconds of new audio between two transcriptions
+    pub step: f64,
+    /// The pause in seconds that ends an utterance
+    pub end_silence: f64,
+    /// Seconds after which an utterance is passed on although it goes on
+    pub max_buffer: f64,
+    pub beam_size: i32,
+    /// Transcribe the recording again at the end
+    pub refine: bool,
+    /// The Whisper model for that; empty: the same
+    pub refine_model: String,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self { step: 1.0, end_silence: 0.4, max_buffer: 12.0, beam_size: 1, refine: true, refine_model: String::new() }
     }
 }
 
@@ -109,6 +136,7 @@ impl Default for Ui {
 pub struct Config {
     pub asr: Asr,
     pub speakers: Speakers,
+    pub live: Live,
     pub ui: Ui,
     pub sessions_dir: String,
     pub keep_file_audio: bool,
@@ -122,7 +150,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { asr: Asr::default(), speakers: Speakers::default(), ui: Ui::default(), sessions_dir: String::new(), keep_file_audio: true, voiceprints: None, file: None }
+        Self { asr: Asr::default(), speakers: Speakers::default(), live: Live::default(), ui: Ui::default(), sessions_dir: String::new(), keep_file_audio: true, voiceprints: None, file: None }
     }
 }
 

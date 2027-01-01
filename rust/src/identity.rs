@@ -286,8 +286,8 @@ impl Match {
 
 /// Compares voices with the known people's. Different people in one room can sound alike to
 /// the model, so a name also needs a distance to the next best person.
-struct Matcher<'a> {
-    settings: &'a Speakers,
+struct Matcher {
+    settings: Speakers,
     people: Vec<Known>,
 }
 
@@ -296,8 +296,8 @@ struct Known {
     voiceprints: Vec<(Kind, Vec<f32>)>,
 }
 
-impl<'a> Matcher<'a> {
-    fn new(db: &Voiceprints, model: &str, settings: &'a Speakers) -> Result<Self> {
+impl Matcher {
+    fn new(db: &Voiceprints, model: &str, settings: &Speakers) -> Result<Self> {
         ensure!(settings.match_threshold_low <= settings.match_threshold_high, "speakers.match_threshold_low is above match_threshold_high");
         let all = db.of_model(model, None)?;
         let mut people = Vec::new();
@@ -307,7 +307,7 @@ impl<'a> Matcher<'a> {
                 people.push(Known { person: (p.id, p.name), voiceprints: own });
             }
         }
-        Ok(Self { settings, people })
+        Ok(Self { settings: settings.clone(), people })
     }
 
     /// Half the similarity to the person's average, half that to the closest voiceprints.
@@ -443,6 +443,24 @@ pub fn identify(transcript: &mut Transcript, exemplars: &mut Exemplars, settings
         }
     }
     Ok(matches)
+}
+
+/// Recognises people during a recording.
+pub struct Recogniser(Matcher);
+
+impl Recogniser {
+    /// None if nobody is known, or known people are not to be recognised.
+    pub fn new(config: &Config) -> Result<Option<Self>> {
+        if !config.speakers.identify_known {
+            return Ok(None);
+        }
+        let matcher = Matcher::new(&Voiceprints::open(&config.voiceprints()?)?, &config.speakers.embedding_model, &config.speakers)?;
+        Ok((!matcher.people.is_empty()).then_some(Self(matcher)))
+    }
+
+    pub fn label(&self, transcript: &mut Transcript, voices: &Exemplars) {
+        apply(transcript, &self.0.identify_all(voices));
+    }
 }
 
 // --- Learning voices ---------------------------------------------------------------------

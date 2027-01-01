@@ -11,8 +11,8 @@ used side by side and compared, also with the benchmark suite's data.
     cargo build --release                  # command line only
     cargo build --release --features gui   # with the window (`tx gui`)
 
-Needs a C++ compiler and CMake (for whisper.cpp); on Linux the window also needs
-`pkg-config`, `libfontconfig1-dev` and `libasound2-dev`. The first build downloads sherpa-onnx's library from
+Needs a C++ compiler and CMake (for whisper.cpp), on Linux also `pkg-config` and
+`libasound2-dev`, and for the window `libfontconfig1-dev`. The first build downloads sherpa-onnx's library from
 GitHub (or set `SHERPA_ONNX_LIB_DIR`). GPU: add the feature `vulkan`, `metal` or `cuda`
 (not tried yet).
 
@@ -31,6 +31,8 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | PyAV (FFmpeg) | `symphonia`, libopus and `rubato`, `audio.rs` |
 | model download from Hugging Face and GitHub | the same files with `ureq`, `models.rs` |
 | voiceprints: `sqlite3`, NumPy | the same database (`rusqlite`) and `exemplars.npz`, `voiceprints.rs`, `identity.rs`, `npz.rs` |
+| PortAudio; WASAPI loopback; a helper program on macOS | `cpal`, which records outputs, too; on Linux `parec` for all, `live/capture.rs`, `live/pulse.rs` |
+| `live/`, `asr/streaming.py`, `speakers/live_tracker.py` | `live/` |
 | PySide6 | Slint, `gui.rs` and `ui/`; playing: `cpal`, `player.rs` |
 | gettext | Slint's bundled translations, `lang/` |
 
@@ -40,7 +42,7 @@ models and `ggml:` models that were downloaded here, and the other way round.
 |---|---|
 | Transcribing files: speakers, languages, second speaker pass, vocabulary | works |
 | Sessions (same format); export as txt, md, srt, vtt, json | works |
-| Transcribing a session again (`tx refine`, and in the window); sessions with several channels | works; several channels to do |
+| Transcribing a session again (`tx refine`, and in the window); sessions with several channels | works |
 | Window: sessions, transcribing a file, English and German | works |
 | Window: correcting text and speakers, joining speakers, vocabulary, settings | works |
 | Window: playing, following the line that is heard | works with ALSA's file output; not heard on a real sound card yet |
@@ -53,7 +55,10 @@ models and `ggml:` models that were downloaded here, and the other way round.
 | Known speakers: naming, recognising, suggestions, joining split speakers; `tx speakers` | works |
 | Encrypted voiceprints (`speakers.encrypt_voiceprints`) | to do: with it on, nothing is stored, and encrypted ones are not read |
 | Learning a voice from the microphone | to do |
-| Live transcription: microphone, system and application audio | to do, the largest part |
+| Live transcription, `tx live` and in the window: microphone, what the computer plays, both (calls, echoes left out), one application; speakers and known people at once; transcribing the recording again at the end | works on Linux, tried with a PulseAudio server without real devices |
+| – on Windows and macOS: microphone and what the computer plays | written, not tried at all |
+| – one application on macOS; levels of all devices at once (`tx levels`, “Check devices…”); live settings in the window (they are read from `config.toml`) | to do |
+| A recording that was interrupted | all but the last 10 seconds are there; `tx refine` completes the session |
 | Packages (deb, Windows, macOS) | to do |
 
 First comparison, both with whisper.cpp `small` on the CPU. One short recording each: enough
@@ -72,20 +77,33 @@ pieces of speech and give the same names, suggestions and scores (the dialogue, 
 minutes each of AMI ES2011b and c with voices named in ES2011a). In those two meetings all
 four names given were right; the other two speakers stayed unnamed.
 
+Live transcription of the dialogue (`small` on the CPU, `examples/latency.rs`): a sentence is
+in the transcript 2.1 to 2.5 s after it ends (median of two runs), at most 8.1 s, which is the
+first sentence of somebody who goes on talking. The Python app with faster-whisper: 4.0 s and
+7.6 s (`../docs/BENCHMARKS.md`). In a simulated call, in which the microphone also heard the
+other person from the loudspeakers, the final transcript had every sentence once and with the
+right speaker.
+
+How: whisper.cpp encodes 30 seconds even for four. Live, it only encodes what is there and one
+second more (`audio_context` in `asr.rs`): 0.5 s instead of 2 s, with nearly the same text and
+word times on ten pieces of the dialogue. So a second engine is not needed. Files and the
+transcription after a recording still use all 30 seconds, as Whisper was trained.
+
 ## Next steps
 
-1. Live transcription. whisper.cpp was slower than faster-whisper here on the CPU (8.2 s
-   against 4.0 s until text appears, `../docs/BENCHMARKS.md`); `ct2rs`, which runs the
-   faster-whisper models, is the alternative to try first.
-2. Packages, then the benchmark suite on both versions to decide about switching.
+1. Packages, then the benchmark suite on both versions to decide about switching.
+2. With the benchmark: encode less also for files. That would make the transcription after a
+   recording much faster, which has many short pieces if people change the language.
 
 ## Trying the window without a screen
 
     xvfb-run -a cargo run --release --features gui --example dialogs -- out-dir
     xvfb-run -a cargo run --release --features gui --example shots -- talk.mp3 out-dir
+    xvfb-run -a cargo run --release --features gui --example record -- talk.wav 36 out-dir
 
-Both save screenshots and check what happens; neither touches your sessions, settings or
-known people. `dialogs` uses a made-up session and needs no models, `shots` transcribes.
+They save screenshots and check what happens; none touches your sessions, settings or known
+people. `dialogs` uses a made-up session and needs no models, `shots` transcribes, `record`
+records (a file, as if it were the microphone).
 
 ## Traps
 
@@ -94,6 +112,12 @@ known people. `dialogs` uses a made-up session and needs no models, `shots` tran
   aborts with "free(): invalid pointer". `asr.rs` has its own.
 - whisper.cpp is built for the processor of the building computer (`GGML_NATIVE`). Packages
   must turn that off and choose a common set of instructions, or they crash elsewhere.
+- After a live call, whisper.cpp's language detection also encodes only that little. Hence
+  `Whisper::end_live` before anything else, and `live_language` instead of
+  `detect_language` meanwhile.
+- In the live transcript, somebody who answers in another language within 0.4 s can be
+  translated or left out: Whisper has one language per utterance. The transcription at the
+  end finds the languages by speaker.
 - sherpa-onnx cannot be stopped while it looks for speakers: cancelling waits for it.
 - `config.toml` belongs to both apps, and the Python app refuses settings it does not know:
   save only what it has. `Config::save` changes what differs and leaves the rest alone.

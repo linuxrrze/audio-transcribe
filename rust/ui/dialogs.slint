@@ -3,7 +3,7 @@
 import { LineEdit, TextEdit, CheckBox, ComboBox, SpinBox, Slider, TabWidget, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Card, TextButton } from "theme.slint";
 
-export enum Dialog { none, name, join, line, count, people, settings, setup }
+export enum Dialog { none, name, name-live, join, line, count, people, settings, setup }
 
 export struct SpeakerRow {
     id: string,
@@ -52,6 +52,12 @@ export global Names {
         name == "" ? @tr("Speaker {}", voice) : name
     }
     out property <string> someone-new: @tr("Someone new…");
+    out property <string> usual-microphone: @tr("Usual microphone");
+    out property <string> usual-output: @tr("Usual output");
+    out property <string> recording: @tr("Recording");
+    pure public function app(name: string) -> string {
+        @tr("Application: {}", name)
+    }
 }
 
 component Hint inherits Text {

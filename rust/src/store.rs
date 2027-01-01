@@ -4,24 +4,31 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::asr::Whisper;
 use crate::config::Config;
 use crate::diarize::Diarizer;
 use crate::identity::{self, Exemplars, Match};
-use crate::model::Transcript;
+use crate::live::{load_parts, recording_names, suppress_echo};
+use crate::model::{Segment, Speaker, Transcript};
 use crate::pipeline::{Engines, Progress};
 use crate::voiceprints::Voiceprints;
 use crate::{audio, pipeline};
 
 pub const TRANSCRIPT: &str = "transcript.json";
-const AUDIO: &str = "audio.flac";
+/// The transcript of a recording in progress. It stays, also if the recording was interrupted.
+pub const LIVE_TRANSCRIPT: &str = "transcript.live.json";
 const META: &str = "session.toml";
 
-/// The transcript file of a session folder; a file is taken as it is.
+/// The transcript file of a session folder; a file is taken as it is. A recording that was
+/// interrupted has only the live one.
 pub fn transcript_path(session: &Path) -> PathBuf {
-    if session.is_dir() { session.join(TRANSCRIPT) } else { session.to_path_buf() }
+    if !session.is_dir() {
+        return session.to_path_buf();
+    }
+    let (last, live) = (session.join(TRANSCRIPT), session.join(LIVE_TRANSCRIPT));
+    if live.is_file() && !last.exists() { live } else { last }
 }
 
 pub fn title(transcript: &Transcript, session: &Path) -> String {
@@ -77,7 +84,7 @@ pub fn info(session: &Path) -> Option<Info> {
 /// The session folders, newest first.
 pub fn list(root: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> =
-        std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join(TRANSCRIPT).is_file()).collect();
+        std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| transcript_path(p).is_file()).collect();
     found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     found
 }
@@ -95,7 +102,7 @@ fn slug(name: &str) -> String {
     if out.is_empty() { "session".into() } else { out }
 }
 
-fn new_dir(root: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn new_dir(root: &Path, name: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(root).with_context(|| format!("{}", root.display()))?;
     let base = format!("{}_{}", chrono::Local::now().format("%Y-%m-%d_%H%M%S"), slug(name));
     for n in 1.. {
@@ -120,49 +127,42 @@ pub struct Transcribed {
     pub warning: Option<String>,
 }
 
+impl Transcribed {
+    pub(crate) fn new(transcript: Transcript) -> Self {
+        Self { samples: Vec::new(), transcript, exemplars: None, matches: Vec::new(), warning: None }
+    }
+}
+
 /// Transcribes an audio or video file without storing anything.
 pub fn transcribe(file: &Path, config: &Config, diarize: bool, speakers: Option<usize>, progress: Progress) -> Result<Transcribed> {
     let samples = audio::load(file)?;
     progress(pipeline::Stage::Diarize, 0.0)?;
     let source = std::path::absolute(file)?.to_string_lossy().into_owned();
-    let engines = Engines::load(config, diarize)?;
-    let title = json!(stem(file));
-    run(engines, samples, config, speakers, progress, |t| {
-        t.meta.insert("title".into(), title);
-        t.meta.insert("source".into(), json!(source));
-    })
-}
-
-/// `prepare` gets the transcript before its speakers are compared with known people.
-fn run(mut engines: Engines, samples: Vec<f32>, config: &Config, speakers: Option<usize>, progress: Progress, prepare: impl FnOnce(&mut Transcript)) -> Result<Transcribed> {
+    let mut engines = Engines::load(config, diarize)?;
     let mut transcript = engines.transcribe(&samples, speakers, progress)?;
-    prepare(&mut transcript);
-    transcript.meta.insert("asr_model".into(), json!(config.asr.model));
-    let channels = [(String::new(), samples)];
-    let mut done = Transcribed { samples: Vec::new(), transcript, exemplars: None, matches: Vec::new(), warning: None };
-    if let Err(e) = recognise(&engines, &channels, config, &mut done) {
-        done.warning = Some(format!("{e:#}"));
+    for (key, value) in [("title", stem(file)), ("source", source), ("asr_model", config.asr.model.clone())] {
+        transcript.meta.insert(key.into(), json!(value));
     }
+    let channels = [(String::new(), samples)];
+    let mut done = recognised(&engines, &channels, config, transcript);
     let [(_, samples)] = channels;
-    Ok(Transcribed { samples, ..done })
+    done.samples = samples;
+    Ok(done)
 }
 
 /// Transcribes a session's recording again, with the settings of today. The old transcript
 /// is kept in `versions/`; names given to speakers stay. Returns a warning, if any.
 pub fn refine(session: &Path, config: &Config, speakers: Option<usize>, progress: Progress) -> Result<Option<String>> {
-    let path = transcript_path(session);
-    let old = Transcript::load(&path)?;
-    let mut channels = recording(session)?;
-    anyhow::ensure!(channels.len() == 1, "This session has several channels, which only the Python app can transcribe again so far");
+    let old = Transcript::load(&transcript_path(session))?;
+    let channels = recording(session)?;
     progress(pipeline::Stage::Diarize, 0.0)?;
-    let done = run(Engines::load(config, true)?, channels.remove(0).1, config, speakers, progress, |new| {
-        new.take_speakers_of(&old);
-        let mut meta = old.meta.clone();
-        meta.extend(std::mem::take(&mut new.meta));
-        meta.insert("refined".into(), json!(true));
-        new.meta = meta;
-    })?;
-    keep_version(&path)?;
+    let mut engines = Engines::load(config, true)?;
+    let transcript = again(&mut engines, &channels, &old, config, speakers, progress)?;
+    let done = recognised(&engines, &channels, config, transcript);
+    let path = session.join(TRANSCRIPT);
+    if path.exists() {
+        keep_version(&path)?;
+    }
     // The old voices belong to the old lines
     Exemplars::forget(session)?;
     if let Some(exemplars) = &done.exemplars {
@@ -172,12 +172,85 @@ pub fn refine(session: &Path, config: &Config, speakers: Option<usize>, progress
     Ok(done.warning)
 }
 
-fn recognise(engines: &Engines, channels: &identity::Channels, config: &Config, done: &mut Transcribed) -> Result<()> {
+/// Transcribes a recording that has the transcript `old` already, each channel on its own.
+/// With several, `speakers` is how many there are on all of them, which helps none.
+pub(crate) fn again(engines: &mut Engines, channels: &identity::Channels, old: &Transcript, config: &Config, speakers: Option<usize>, progress: Progress) -> Result<Transcript> {
+    let several = channels.len() > 1;
+    let (mut segments, mut people): (Vec<Segment>, Vec<Speaker>) = Default::default();
+    let (mut meta, mut found) = (old.meta.clone(), Map::new());
+    for (channel, samples) in channels {
+        if samples.is_empty() {
+            continue;
+        }
+        let mut new = engines.transcribe(samples, speakers.filter(|_| !several), &mut *progress)?;
+        let mut before = old.clone();
+        if several {
+            before.segments.retain(|s| s.channel_id == *channel);
+        }
+        new.take_speakers_of(&before, &people);
+        if several {
+            new.segments.iter_mut().for_each(|s| s.channel_id = channel.clone());
+        }
+        segments.append(&mut new.segments);
+        for speaker in new.speakers {
+            if !people.iter().any(|s| s.id == speaker.id) {
+                people.push(speaker);
+            }
+        }
+        add_meta(&mut found, new.meta);
+    }
+    meta.extend(found);
+    if several {
+        meta.insert("echo_segments_dropped".into(), json!(suppress_echo(&mut segments)));
+    }
+    meta.insert("asr_model".into(), json!(config.asr.model));
+    meta.insert("refined".into(), json!(true));
+    segments.sort_by(|a, b| a.t0.total_cmp(&b.t0));
+    people.retain(|p| segments.iter().any(|s| s.speaker_id.as_ref() == Some(&p.id)));
+    people.sort_by_key(|s| s.id.trim_start_matches('S').parse::<u32>().unwrap_or(u32::MAX));
+    let mut all = Transcript::new(segments, people, meta);
+    all.number_segments();
+    Ok(all)
+}
+
+/// Adds what is known about another channel: its speakers; times add up, and the recording is
+/// as long as its longest channel.
+fn add_meta(all: &mut Map<String, Value>, new: Map<String, Value>) {
+    for (key, value) in new {
+        let number = |v: &Value| v.as_f64().unwrap_or_default();
+        match (all.get_mut(&key), value) {
+            (Some(Value::Object(old)), Value::Object(new)) if key == "timings" => {
+                new.iter().for_each(|(k, v)| drop(old.insert(k.clone(), json!(((old.get(k).map_or(0.0, number) + number(v)) * 100.0).round() / 100.0))));
+            }
+            (Some(Value::Object(old)), Value::Object(new)) => old.extend(new),
+            (Some(Value::Array(old)), Value::Array(new)) if key == "per_turn_language" => old.extend(new),
+            (Some(old), new) if key == "duration_s" => *old = json!(number(old).max(number(&new))),
+            (_, value) => drop(all.insert(key, value)),
+        }
+    }
+}
+
+fn recognised(engines: &Engines, channels: &identity::Channels, config: &Config, transcript: Transcript) -> Transcribed {
+    let mut done = Transcribed::new(transcript);
+    if let Some(diarizer) = engines.diarizer() {
+        if let Err(e) = recognise(&mut |clip| diarizer.embed(clip), channels, config, &mut done) {
+            done.warning = Some(format!("{e:#}"));
+        }
+    }
+    done
+}
+
+/// Finds the voices of a transcript's speakers and who they are. `embed` gives the voice in
+/// a piece of audio.
+pub(crate) fn recognise(embed: &mut dyn FnMut(&[f32]) -> Result<Vec<f32>>, channels: &identity::Channels, config: &Config, done: &mut Transcribed) -> Result<()> {
     let settings = &config.speakers;
     if !settings.identify_known && !settings.store_voiceprints {
         return Ok(());
     }
-    let Some(mut exemplars) = engines.exemplars(channels, &done.transcript)?.filter(|e| !e.items.is_empty()) else { return Ok(()) };
+    let mut exemplars = identity::extract(channels, &done.transcript, &settings.embedding_model, embed)?;
+    if exemplars.items.is_empty() {
+        return Ok(());
+    }
     let mut result = Ok(());
     if settings.identify_known {
         let found = config.voiceprints().and_then(|p| Voiceprints::open(&p)).and_then(|db| identity::identify(&mut done.transcript, &mut exemplars, settings, &db));
@@ -199,13 +272,19 @@ fn stem(file: &Path) -> String {
 
 /// Stores a transcribed file as a new session; returns its folder.
 pub fn save(file: &Path, done: &Transcribed, config: &Config, keep_audio: bool) -> Result<PathBuf> {
-    let transcript = &done.transcript;
     let dir = new_dir(&config.sessions_dir()?, &stem(file))?;
     if keep_audio {
-        audio::save_flac(&dir.join(AUDIO), &done.samples)?;
+        audio::save_flac(&dir.join(recording_names("").1), &done.samples)?;
     }
+    write(&dir, done, config)?;
+    Ok(dir)
+}
+
+/// Writes all but the recording into a session's folder.
+pub(crate) fn write(dir: &Path, done: &Transcribed, config: &Config) -> Result<()> {
+    let transcript = &done.transcript;
     if let Some(exemplars) = &done.exemplars {
-        exemplars.save(&dir)?;
+        exemplars.save(dir)?;
     }
     let mut meta = toml::Table::new();
     let mut set = |key: &str, value: &str| meta.insert(key.into(), value.into());
@@ -218,20 +297,23 @@ pub fn save(file: &Path, done: &Transcribed, config: &Config, keep_audio: bool) 
     }
     meta.insert("languages".into(), config.asr.languages.clone().into());
     std::fs::write(dir.join(META), toml::to_string(&meta)?)?;
-    transcript.save(&dir.join(TRANSCRIPT))?; // last: a folder with it is complete
-    Ok(dir)
+    transcript.save(&dir.join(TRANSCRIPT)) // last: a folder with it is complete
 }
 
 /// A session's audio by channel: its recording, or the file it was made from.
 pub fn recording(session: &Path) -> Result<Vec<(String, Vec<f32>)>> {
-    let mut found = Vec::new();
+    let mut found: Vec<(String, Vec<f32>)> = Vec::new();
     for entry in std::fs::read_dir(session)?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let channel = if name == AUDIO { Some("") } else { name.strip_prefix("audio-").and_then(|n| n.strip_suffix(".flac")) };
-        if let Some(channel) = channel {
-            found.push((channel.to_string(), audio::load(&entry.path())?));
+        let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+        let parts = path.is_dir(); // of a recording that was interrupted
+        let Some(name) = (if parts { Some(name.as_str()) } else { name.strip_suffix(".flac") }) else { continue };
+        let Some(channel) = (if name == "audio" { Some("") } else { name.strip_prefix("audio-") }) else { continue };
+        if parts && session.join(recording_names(channel).1).exists() {
+            continue;
         }
+        found.push((channel.to_string(), if parts { load_parts(&path)? } else { audio::load(&path)? }));
     }
+    found.retain(|f| !f.1.is_empty());
     found.sort_by(|a, b| a.0.cmp(&b.0));
     if found.is_empty() {
         let meta: toml::Table = std::fs::read_to_string(session.join(META)).unwrap_or_default().parse()?;
@@ -261,6 +343,16 @@ mod tests {
     fn names_become_folder_names() {
         assert_eq!(slug("Jour fixe: März/2"), "Jour-fixe-März-2");
         assert_eq!(slug("???"), "session");
+    }
+
+    #[test]
+    fn channels_are_described_together() {
+        let object = |v: Value| v.as_object().unwrap().clone();
+        let mut all = Map::new();
+        add_meta(&mut all, object(json!({"duration_s": 3.5, "speaker_languages": {"S1": "de"}, "timings": {"diarize_s": 0.1}, "per_turn_language": ["S1"], "diarizer": "x"})));
+        add_meta(&mut all, object(json!({"duration_s": 3.0, "speaker_languages": {"S2": "en"}, "timings": {"diarize_s": 0.2}, "per_turn_language": [], "diarizer": "x"})));
+        let expected = json!({"duration_s": 3.5, "speaker_languages": {"S1": "de", "S2": "en"}, "timings": {"diarize_s": 0.3}, "per_turn_language": ["S1"], "diarizer": "x"});
+        assert_eq!(Value::Object(all), expected);
     }
 
     #[test]

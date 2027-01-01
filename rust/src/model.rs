@@ -120,8 +120,9 @@ impl Transcript {
         self.speakers.retain(|s| s.id != drop);
     }
 
-    /// Speakers who talk when one of `old` did get that one's id and name. Others get new ids.
-    pub fn take_speakers_of(&mut self, old: &Transcript) {
+    /// Speakers who talk when one of `old` did get that one's id and name. Others get new ids,
+    /// none of `taken`.
+    pub fn take_speakers_of(&mut self, old: &Transcript, taken: &[Speaker]) {
         let mut shared: Vec<(f64, &str, &str)> = Vec::new();
         for new in &self.speakers {
             for before in &old.speakers {
@@ -142,7 +143,7 @@ impl Transcript {
         }
         for new in &self.speakers {
             if !ids.iter().any(|i| i.0 == new.id) {
-                let id = crate::editing::free_speaker(old.speakers.iter().map(|s| s.id.as_str()).chain(ids.iter().map(|i| i.1.as_str())));
+                let id = crate::editing::free_speaker(old.speakers.iter().chain(taken).map(|s| s.id.as_str()).chain(ids.iter().map(|i| i.1.as_str())));
                 ids.push((new.id.clone(), id));
             }
         }
@@ -157,6 +158,14 @@ impl Transcript {
                 Some(before) => *speaker = Speaker { suggestion: None, score: None, ..before.clone() },
                 None => speaker.label = format!("Speaker {}", speaker.id.trim_start_matches('S')),
             }
+        }
+        for key in ["speaker_languages", "speaker_language_probs"] {
+            if let Some(Value::Object(by_speaker)) = self.meta.get_mut(key) {
+                *by_speaker = std::mem::take(by_speaker).into_iter().map(|(id, v)| (renamed(&id).unwrap_or(id), v)).collect();
+            }
+        }
+        if let Some(Value::Array(ids)) = self.meta.get_mut("per_turn_language") {
+            ids.iter_mut().for_each(|id| *id = id.as_str().and_then(renamed).map_or_else(|| id.clone(), Value::String));
         }
         self.speakers.sort_by_key(|s| s.id.trim_start_matches('S').parse::<u32>().unwrap_or(u32::MAX));
     }
@@ -183,7 +192,7 @@ mod tests {
         let old = of(&[(0.0, 5.0, "S1"), (5.0, 9.0, "S2")], &[("S1", "Anna"), ("S2", "Ben")]);
         // found in another order, and one more
         let mut new = of(&[(0.0, 1.0, "S3"), (1.0, 5.2, "S2"), (5.2, 9.0, "S1")], &[("S1", "Speaker 1"), ("S2", "Speaker 2"), ("S3", "Speaker 3")]);
-        new.take_speakers_of(&old);
+        new.take_speakers_of(&old, &[]);
         assert_eq!(new.segments.iter().map(|s| s.speaker_id.as_deref().unwrap()).collect::<Vec<_>>(), ["S3", "S1", "S2"]);
         assert_eq!(new.speakers.iter().map(|s| (s.id.as_str(), s.label.as_str())).collect::<Vec<_>>(), [("S1", "Anna"), ("S2", "Ben"), ("S3", "Speaker 3")]);
     }

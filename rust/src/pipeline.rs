@@ -14,7 +14,6 @@ use crate::align::{assign_speakers, words_to_segments, Turn};
 use crate::asr::Whisper;
 use crate::config::{Config, Speakers};
 use crate::diarize::Diarizer;
-use crate::identity::{extract, Exemplars};
 use crate::model::{Speaker, Transcript, Word};
 use crate::resegment::{resegment, speaker_count, Count};
 use crate::vocabulary::Vocabulary;
@@ -46,13 +45,22 @@ pub struct Engines {
 
 impl Engines {
     pub fn load(config: &Config, diarize: bool) -> Result<Self> {
-        let vocabulary = Vocabulary { terms: config.asr.vocabulary.clone(), corrections: config.asr.corrections.clone() };
+        let hints = vocabulary(config).hints();
         let (whisper, diarizer) = std::thread::scope(|scope| {
             let diarizer = scope.spawn(|| diarize.then(|| Diarizer::new(&config.speakers)).transpose());
-            (Whisper::new(&config.asr, vocabulary.hints()), diarizer.join().expect("loading the speaker models"))
+            (Whisper::new(&config.asr, hints), diarizer.join().expect("loading the speaker models"))
         });
+        Self::of(whisper?, diarizer?, config)
+    }
+
+    /// With a speech recogniser that is loaded already.
+    pub fn with(whisper: Whisper, config: &Config, diarize: bool) -> Result<Self> {
+        Self::of(whisper, diarize.then(|| Diarizer::new(&config.speakers)).transpose()?, config)
+    }
+
+    fn of(whisper: Whisper, diarizer: Option<Diarizer>, config: &Config) -> Result<Self> {
         anyhow::ensure!(!config.asr.languages.is_empty(), "asr.languages is empty");
-        Ok(Self { whisper: whisper?, diarizer: diarizer?, speakers: config.speakers.clone(), vocabulary, languages: config.asr.languages.clone() })
+        Ok(Self { whisper, diarizer, speakers: config.speakers.clone(), vocabulary: vocabulary(config), languages: config.asr.languages.clone() })
     }
 
     pub fn transcribe(&mut self, audio: &[f32], num_speakers: Option<usize>, progress: Progress) -> Result<Transcript> {
@@ -141,10 +149,9 @@ impl Engines {
         Ok(transcript)
     }
 
-    /// The voices of a transcript's speakers; `None` if speakers were not told apart.
-    pub fn exemplars(&self, audio: &[(String, Vec<f32>)], transcript: &Transcript) -> Result<Option<Exemplars>> {
-        let extract = |d: &Diarizer| extract(audio, transcript, &self.speakers.embedding_model, &mut |clip| d.embed(clip));
-        self.diarizer.as_ref().map(extract).transpose()
+    /// What voices sound like, if speakers are told apart.
+    pub fn diarizer(&self) -> Option<&Diarizer> {
+        self.diarizer.as_ref()
     }
 
     fn find_languages(&mut self, audio: &[f32], turns: &[Turn], duration: f64) -> Result<Languages> {
@@ -208,6 +215,10 @@ impl Engines {
             .collect();
         Ok(Languages { chunks: plan_chunks(&regions, &languages, duration), speakers: Vec::new() })
     }
+}
+
+pub(crate) fn vocabulary(config: &Config) -> Vocabulary {
+    Vocabulary { terms: config.asr.vocabulary.clone(), corrections: config.asr.corrections.clone() }
 }
 
 struct Languages {

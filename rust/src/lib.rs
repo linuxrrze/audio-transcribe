@@ -13,6 +13,7 @@ pub mod export;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod identity;
+pub mod live;
 pub mod model;
 pub mod models;
 pub mod npz;
