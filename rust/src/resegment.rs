@@ -13,6 +13,11 @@ use crate::model::Word;
 use crate::{add, first_max, slice};
 
 const PHRASE_GAP: f64 = 0.5;
+/// On the telephone a short phrase says little about the voice, and pauses within a sentence
+/// are as often a rough word time.
+const PHRASE_GAP_NARROWBAND: f64 = 1.5;
+/// There the diarizer splits people into larger pieces, too.
+const MIN_SHARE_NARROWBAND: f64 = 0.05;
 const MIN_PHRASE: f64 = 0.6; // shorter ones are not reliable and follow another phrase
 const MAX_SPEAKERS: usize = 15;
 const MIN_SPEAKER_S: f64 = 3.0;
@@ -28,7 +33,8 @@ pub enum Count {
 
 /// Speakers of the diarizer with a meaningful amount of speech; the others are most likely
 /// pieces of them.
-pub fn speaker_count(turns: &[Turn], min_share: f64) -> usize {
+pub fn speaker_count(turns: &[Turn], min_share: f64, narrowband: bool) -> usize {
+    let min_share = if narrowband { min_share.max(MIN_SHARE_NARROWBAND) } else { min_share };
     let mut speech: Vec<(&str, f64)> = Vec::new();
     for turn in turns {
         add(&mut speech, turn.speaker.as_str(), turn.t1 - turn.t0);
@@ -46,10 +52,10 @@ struct Phrase {
     speaker: String,
 }
 
-fn phrases(words: &[Word]) -> Vec<Phrase> {
+fn phrases(words: &[Word], gap: f64) -> Vec<Phrase> {
     let (mut out, mut from) = (Vec::new(), 0);
     for to in 1..=words.len() {
-        if to < words.len() && words[to].t0 - words[to - 1].t1 < PHRASE_GAP && !is_sentence_end(&words[to - 1].text) {
+        if to < words.len() && words[to].t0 - words[to - 1].t1 < gap && !is_sentence_end(&words[to - 1].text) {
             continue;
         }
         let mut weight: Vec<(&str, f64)> = Vec::new();
@@ -68,8 +74,8 @@ fn phrases(words: &[Word]) -> Vec<Phrase> {
 
 /// Gives the words new speakers; returns how many phrases changed. With too little speech
 /// the words keep theirs.
-pub fn resegment(words: &mut [Word], audio: &[f32], count: Count, mut embed: impl FnMut(&[f32]) -> Result<Vec<f32>>) -> Result<usize> {
-    let phrases = phrases(words);
+pub fn resegment(words: &mut [Word], audio: &[f32], narrowband: bool, count: Count, mut embed: impl FnMut(&[f32]) -> Result<Vec<f32>>) -> Result<usize> {
+    let phrases = phrases(words, if narrowband { PHRASE_GAP_NARROWBAND } else { PHRASE_GAP });
     let long: Vec<usize> = (0..phrases.len()).filter(|i| phrases[*i].t1 - phrases[*i].t0 >= MIN_PHRASE).collect();
     let (k_max, needed) = match count {
         Count::Exactly(k) => (k, 2 * k),
@@ -165,7 +171,7 @@ mod tests {
     #[test]
     fn merged_speakers_are_separated() {
         let (mut words, audio) = dialogue(6);
-        assert_eq!(resegment(&mut words, &audio, Count::Exactly(2), embed).unwrap(), 3);
+        assert_eq!(resegment(&mut words, &audio, false, Count::Exactly(2), embed).unwrap(), 3);
         let speakers: Vec<_> = words.iter().map(|w| w.speaker_id.clone().unwrap()).collect();
         assert_eq!(speakers, ["S1", "S2", "S1", "S2", "S1", "S2"]);
     }
@@ -173,23 +179,32 @@ mod tests {
     #[test]
     fn too_little_speech_changes_nothing() {
         let (mut words, audio) = dialogue(3);
-        assert_eq!(resegment(&mut words, &audio, Count::Exactly(2), embed).unwrap(), 0);
-        assert_eq!(resegment(&mut words, &audio, Count::Exactly(1), embed).unwrap(), 0);
+        assert_eq!(resegment(&mut words, &audio, false, Count::Exactly(2), embed).unwrap(), 0);
+        assert_eq!(resegment(&mut words, &audio, false, Count::Exactly(1), embed).unwrap(), 0);
     }
 
     #[test]
     fn short_phrases_follow_the_nearest_long_one() {
         let (mut words, audio) = dialogue(6);
         words.push(Word { speaker_id: Some("S7".into()), ..word(" Hm.", 5.95, 6.0) });
-        resegment(&mut words, &audio, Count::Exactly(2), embed).unwrap();
+        resegment(&mut words, &audio, false, Count::Exactly(2), embed).unwrap();
         assert_eq!(words[6].speaker_id, words[5].speaker_id);
     }
 
     #[test]
     fn crumbs_do_not_count_as_speakers() {
         let turns = [turn(0.0, 100.0, "S1"), turn(100.0, 150.0, "S2"), turn(150.0, 153.5, "S3"), turn(154.0, 155.0, "S4")];
-        assert_eq!(speaker_count(&turns, 0.03), 2);
-        assert_eq!(speaker_count(&turns, 0.0), 3);
-        assert_eq!(speaker_count(&[], 0.03), 1);
+        assert_eq!(speaker_count(&turns, 0.03, false), 2);
+        assert_eq!(speaker_count(&turns, 0.0, false), 3);
+        assert_eq!(speaker_count(&[], 0.03, false), 1);
+        let turns = [turn(0.0, 100.0, "S1"), turn(100.0, 104.5, "S2")];
+        assert_eq!((speaker_count(&turns, 0.03, false), speaker_count(&turns, 0.03, true)), (2, 1)); // telephone
+    }
+
+    #[test]
+    fn short_pauses_do_not_split_phrases_on_the_telephone() {
+        let words = [word(" So", 0.0, 0.5), word(" then", 1.5, 2.0), word(" yes", 4.0, 4.5)].map(|w| Word { speaker_id: Some("S1".into()), ..w });
+        assert_eq!(phrases(&words, PHRASE_GAP).len(), 3);
+        assert_eq!(phrases(&words, PHRASE_GAP_NARROWBAND).len(), 2);
     }
 }

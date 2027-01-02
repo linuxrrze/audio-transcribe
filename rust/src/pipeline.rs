@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::align::{assign_speakers, words_to_segments, Turn};
 use crate::asr::Whisper;
+use crate::bandwidth::is_narrowband;
 use crate::config::{Config, Speakers};
 use crate::diarize::Diarizer;
 use crate::model::{Speaker, Transcript, Word};
@@ -106,13 +107,14 @@ impl Engines {
             if self.speakers.resegment {
                 let started = Instant::now();
                 progress(Stage::Speakers, 0.0)?;
-                let most = speaker_count(&turns, self.speakers.min_speaker_share);
+                let narrowband = is_narrowband(audio);
+                let most = speaker_count(&turns, self.speakers.min_speaker_share, narrowband);
                 let count = match num_speakers {
                     Some(n) => Count::Exactly(n),
                     None if self.speakers.speaker_count == "silhouette" => Count::UpTo(most),
                     None => Count::Exactly(most),
                 };
-                resegment(&mut words, audio, count, |clip| diarizer.embed(clip))?;
+                resegment(&mut words, audio, narrowband, count, |clip| diarizer.embed(clip))?;
                 time("resegment_s", started);
             }
         }
