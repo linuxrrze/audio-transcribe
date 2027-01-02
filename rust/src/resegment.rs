@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 
 use crate::align::{is_sentence_end, Turn};
-use crate::cluster::{cluster, cluster_best, normalized};
+use crate::cluster::{cluster, cluster_best, cluster_voices, normalized};
 use crate::model::Word;
 use crate::{add, first_max, slice};
 
@@ -16,8 +16,6 @@ const PHRASE_GAP: f64 = 0.5;
 /// On the telephone a short phrase says little about the voice, and pauses within a sentence
 /// are as often a rough word time.
 const PHRASE_GAP_NARROWBAND: f64 = 1.5;
-/// There the diarizer splits people into larger pieces, too.
-const MIN_SHARE_NARROWBAND: f64 = 0.05;
 const MIN_PHRASE: f64 = 0.6; // shorter ones are not reliable and follow another phrase
 const MAX_SPEAKERS: usize = 15;
 const MIN_SPEAKER_S: f64 = 3.0;
@@ -33,8 +31,7 @@ pub enum Count {
 
 /// Speakers of the diarizer with a meaningful amount of speech; the others are most likely
 /// pieces of them.
-pub fn speaker_count(turns: &[Turn], min_share: f64, narrowband: bool) -> usize {
-    let min_share = if narrowband { min_share.max(MIN_SHARE_NARROWBAND) } else { min_share };
+pub fn speaker_count(turns: &[Turn], min_share: f64) -> usize {
     let mut speech: Vec<(&str, f64)> = Vec::new();
     for turn in turns {
         add(&mut speech, turn.speaker.as_str(), turn.t1 - turn.t0);
@@ -90,6 +87,12 @@ pub fn resegment(words: &mut [Word], audio: &[f32], narrowband: bool, count: Cou
     }
     let x = normalized(&vectors);
     let labels = match count {
+        // On the telephone many phrases sound odd. In clean recordings they are few, and what
+        // is short there is often a person: in short calls this made more mistakes.
+        Count::Exactly(k) if narrowband => {
+            let seconds: Vec<f64> = long.iter().map(|i| phrases[*i].t1 - phrases[*i].t0).collect();
+            cluster_voices(&x, &seconds, k)
+        }
         Count::Exactly(k) => cluster(&x, k),
         Count::UpTo(k) => cluster_best(&x, k),
     };
@@ -194,11 +197,9 @@ mod tests {
     #[test]
     fn crumbs_do_not_count_as_speakers() {
         let turns = [turn(0.0, 100.0, "S1"), turn(100.0, 150.0, "S2"), turn(150.0, 153.5, "S3"), turn(154.0, 155.0, "S4")];
-        assert_eq!(speaker_count(&turns, 0.03, false), 2);
-        assert_eq!(speaker_count(&turns, 0.0, false), 3);
-        assert_eq!(speaker_count(&[], 0.03, false), 1);
-        let turns = [turn(0.0, 100.0, "S1"), turn(100.0, 104.5, "S2")];
-        assert_eq!((speaker_count(&turns, 0.03, false), speaker_count(&turns, 0.03, true)), (2, 1)); // telephone
+        assert_eq!(speaker_count(&turns, 0.03), 2);
+        assert_eq!(speaker_count(&turns, 0.0), 3);
+        assert_eq!(speaker_count(&[], 0.03), 1);
     }
 
     #[test]

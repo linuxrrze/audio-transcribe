@@ -108,7 +108,7 @@ impl Engines {
                 let started = Instant::now();
                 progress(Stage::Speakers, 0.0)?;
                 let narrowband = is_narrowband(audio);
-                let most = speaker_count(&turns, self.speakers.min_speaker_share, narrowband);
+                let most = speaker_count(&turns, self.speakers.min_speaker_share);
                 let count = match num_speakers {
                     Some(n) => Count::Exactly(n),
                     None if self.speakers.speaker_count == "silhouette" => Count::UpTo(most),
