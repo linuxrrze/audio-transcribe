@@ -313,7 +313,7 @@ impl Tour {
         // Set up again: shows what is chosen, also languages that are not offered
         w.set_profile("".into());
         w.invoke_set_up();
-        assert!(w.get_dialog() == Dialog::Setup && w.get_profile() == "balanced");
+        assert!(w.get_dialog() == Dialog::Setup && w.get_profile() == transcribe::setup::recommended().name); // depends on the cores
         w.set_settings(Settings { languages: "fr,it".into(), ..w.get_settings() });
         w.set_dialog(Dialog::None);
         self.wait().await;
