@@ -30,6 +30,16 @@ fn file(model: &str) -> Result<String> {
     Ok(models::onnx(model)?.to_string_lossy().into_owned())
 }
 
+/// The embedding model fails on more than 122.88 s, and as a C++ exception that ends the whole
+/// program. Two minutes say enough about a voice.
+const MAX_CLIP: usize = 120 * SAMPLE_RATE;
+
+/// The middle of a clip that is too long for the model.
+fn within_limit(clip: &[f32]) -> &[f32] {
+    let spare = clip.len().saturating_sub(MAX_CLIP);
+    &clip[spare / 2..clip.len() - spare.div_ceil(2)]
+}
+
 impl Embedder {
     pub fn new(speakers: &Speakers) -> Result<Self> {
         let extractor = SpeakerEmbeddingExtractor::create(&embedding_config(speakers)?);
@@ -40,7 +50,7 @@ impl Embedder {
     pub fn embed(&self, clip: &[f32]) -> Result<Vec<f32>> {
         let compute = || {
             let stream = self.0.create_stream()?;
-            stream.accept_waveform(SAMPLE_RATE as i32, clip);
+            stream.accept_waveform(SAMPLE_RATE as i32, within_limit(clip));
             stream.input_finished();
             self.0.compute(&stream)
         };
@@ -83,5 +93,20 @@ impl Diarizer {
     /// The voice embedding of a clip.
     pub fn embed(&self, clip: &[f32]) -> Result<Vec<f32>> {
         self.embedder.embed(clip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_clips_are_cut_to_their_middle() {
+        let mut clip = vec![0.0; MAX_CLIP + 3];
+        clip[1] = 1.0;
+        assert_eq!(within_limit(&clip).len(), MAX_CLIP);
+        assert_eq!(within_limit(&clip)[0], 1.0);
+        assert_eq!(within_limit(&clip[..MAX_CLIP]).len(), MAX_CLIP);
+        assert!(within_limit(&[]).is_empty());
     }
 }
